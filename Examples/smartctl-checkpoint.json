@@ -1,0 +1,23 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {
+    "version": [7, 5],
+    "exit_status": 4,
+    "messages": [{"severity": "error", "string": "Synthetic optional log read failure"}]
+  },
+  "local_time": {"time_t": 1735689600},
+  "device": {"protocol": "NVMe"},
+  "model_name": "Synthetic SSD",
+  "firmware_version": "example",
+  "smart_status": {"passed": true},
+  "nvme_smart_health_information_log": {
+    "nsid": -1,
+    "data_units_read": 3620,
+    "data_units_written": 2710,
+    "host_reads": 5111,
+    "host_writes": 4321,
+    "temperature": 32,
+    "power_on_hours": 20,
+    "media_errors": 0
+  }
+}
