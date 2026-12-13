@@ -22,6 +22,8 @@ reject_discovery() {
 }
 "$bin" setup > "$work/setup"
 query overview --json > "$work/overview"
+query doctor > "$work/missing"
+grep -q 'Install smartmontools.*PATH' "$work/missing"
 [[ $(query health --json) == '[]' ]]
 for name in doctor devices; do
     if query "$name" --bad > "$work/out" 2> "$work/error"; then exit 1; fi

@@ -46,6 +46,8 @@ check_install() {
     cmp "$1" "$target"
     codesign --verify --strict "$target"
     clean writewake --version --json > "$work/version"
+    clean "$1" --version --json | cmp - "$work/version"
+    clean writewake --version
     clean ssd-sentinel --version --json | cmp - "$work/version"
     clean writewake --help > "$work/help"
     clean writewake doctor --help > "$work/installed-doctor"
@@ -76,6 +78,8 @@ check_queries() {
     clean ssd-sentinel history --state "$state" --json | cmp - "$work/report"
     clean writewake incidents --state "$state" --json | cmp - "$work/incidents"
     clean ssd-sentinel top --state "$state" --json | cmp - "$work/top"
+    clean writewake anomalies --state "$state" --json | cmp - "$work/anomalies"
+    clean writewake inspect 00000000-0000-4000-8000-000000000002 --state "$state" --json | cmp - "$work/incident"
     check_data
 }
 
@@ -107,8 +111,13 @@ SELECT '00000000-0000-4000-8000-000000000001',600,json_object('id','00000000-000
   'triggering',json_object('time',600000,'coverage',json_extract(payload,'$.latestCoverage'),
   'observedProcessWriteBytes','0','processes',json_array(),'block',json_array()))
 FROM metadata,native_windows WHERE key='machine';
+INSERT INTO incidents VALUES('00000000-0000-4000-8000-000000000002',NULL,620,
+'{"id":"00000000-0000-4000-8000-000000000002","time":620000,"disposition":"fixture","hostIntervals":{},"limitations":["synthetic"]}');
 SQL
 cp "$db" "$work/baseline"
+clean writewake anomalies --state "$state" --json > "$work/anomalies"
+clean writewake inspect 00000000-0000-4000-8000-000000000002 --state "$state" --json > "$work/incident"
+grep -q synthetic "$work/incident"
 clean writewake export --state "$state" > "$work/export"
 clean writewake history --state "$state" --json > "$work/report"
 clean writewake incidents --state "$state" --json > "$work/incidents"
