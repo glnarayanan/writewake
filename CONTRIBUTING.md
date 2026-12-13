@@ -14,6 +14,12 @@ swift build -c release
 tools/test-cli.sh "$(swift build -c release --show-bin-path)/writewake"
 ```
 
+### Local archive checks
+
+On Apple silicon, run `bash tools/package-local.sh 0.1.0-alpha.2` from a trusted checkout as a regular user. Supply an explicit numeric alpha version. The script builds an optimized ARM64 CLI directly from the current Swift and C sources, substitutes the version in a temporary copy, and checks the extracted ZIP. Keep its source list and deployment target aligned with Package.swift. Review the printed scratch and output directories under .build and dist. Use only output from a successful run with a verified checksum. Two builds can be compared with `cmp` on their ZIP files. Toolchain differences can affect the result.
+
+Use `bash tools/test-first-run.sh PATH/TO/writewake` for native discovery with a synthetic provider. Test an upgrade with `bash tools/test-standalone.sh PREVIOUS/writewake CURRENT/writewake`. For two versions with partial-counter continuity, run `REFERENCE_WRITE_BYTES=312320000 bash tools/test-cli.sh CURRENT/writewake PREVIOUS/writewake`. Omitting that variable selects the older pre-correction reference expectation. These checks require trusted local binaries. The archive is ad-hoc signed for local testing only. Packaging never installs a service.
+
 Use a fresh private temporary directory and an explicit state argument for manual data tests. Never point an experimental build at a running pilot. Use simulated increments or small ordinary operations. Keep service lifecycle tests isolated with mocked service operations. For shell changes, run the script's declared interpreter with `-n` and ShellCheck on the affected files.
 
 ## Before proposing a change

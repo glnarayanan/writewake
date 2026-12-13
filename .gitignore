@@ -52,6 +52,7 @@
 !/tools/test-cli.sh
 !/tools/test-first-run.sh
 !/tools/test-standalone.sh
+!/tools/package-local.sh
 !/tools/pilot-launch-agent.sh
 !/tools/stage-launch-agent.sh
 !/tools/select-pilot-release.sh
