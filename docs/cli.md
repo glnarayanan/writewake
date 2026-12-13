@@ -1,0 +1,88 @@
+# Writewake command reference
+
+Run `writewake` with no arguments to read a local overview. Use `writewake --help`, `writewake help history` or `writewake history -h` for usage. Help and version exit before database access or live collection. The setup and uninstall topics describe manual operations. They cannot install or remove software.
+
+## Daily commands
+
+| Task | Command | Effect |
+| --- | --- | --- |
+| Overview | `writewake overview` | Read-only snapshot. Same as no arguments. Shows SMART, host writes, coverage, anomalies and process contributors. |
+| Setup | `writewake setup` | Prerequisites and links, no system changes. |
+| Environment | `writewake doctor` | Checks live access and runs SQLite quick_check only for existing history. See [dependency guidance](../README.md). |
+| Storage | `writewake devices --json` | Enumerates physical devices and available counters without initializing history. |
+| One sample | `writewake sample` | Persists a collection attempt. Can store partial results or failures. |
+| Status | `writewake status` | Latest stored SMART and observed writes since local midnight. The detection source is a recency hint. |
+| SSD health | `writewake health` | Latest stored device evidence, timestamp and source. No SMART poll. |
+| Service health | `writewake pilot-health --state DIRECTORY` | JSON lock, heartbeat, fresh commits, error streaks and storage for a prepared pilot. |
+| Top writers | `writewake top --days 1 --group application` | Latest native window if no options. Group by process, application, bundle or ownership for 1–30 days. Summaries cover at most 10,080 recent windows. |
+| Historical activity | `writewake history --days 7 --device ID` | Choose one of --today, --days N, --lifetime. Default is all retained history. Obtain the opaque ID from devices or overview JSON. |
+| Investigate | `writewake anomalies`, `writewake incidents`, `writewake inspect ID` | List recent rules or linked captures, then inspect a UUID. Separate trigger evidence from later observations. |
+| Export | `writewake export --format json` | Measurement archive, optionally filtered by --device. CSV is a field subset. Keep output private. |
+| Import | `writewake import FILE` | Import a Writewake archive or supply --device ID for timestamped smartctl JSON. Imports stay outside live totals. |
+| Backup | `writewake backup NEW_FILE` | Create a consistent SQLite snapshot in a new file. Keep it outside active state. |
+| Removal | `writewake uninstall` | Manual CLI and pilot removal guidance. |
+
+### State and interpretation
+
+The default is `~/Library/Application Support/SSD Sentinel`. The pilot uses a separately approved directory. Supply `--state DIRECTORY` after the command, or use `writewake --state DIRECTORY` for an overview. It does not search other users' homes or automatically switch databases.
+
+The overview uses a read-only SQLite transaction on schema 5, with existing private file and link checks. An absent database produces a first-run message. An incompatible schema produces an error without migration. The pilot health sidecar and lock are inspected separately. A foreground history without a pilot marker has unverified monitoring status. A recent stored sample alone cannot prove a watcher is running. Status, health, history, top, anomalies, incidents, inspect, export and backup now open the same read-only snapshot. The older report and processes names are aliases for history and top. Missing state yields an empty overview or health response. Other queries exit 1 with guidance. Export writes stdout and backup creates only its requested destination. Doctor and devices read an existing identity from the same read-only opener. They release the database snapshot before querying hardware. A missing directory or empty private state is allowed. Unsafe files, orphaned SQLite sidecars, invalid identity and incompatible schemas produce errors. No history is repaired or initialized by discovery.
+
+Until the first explicit collection or import creates state, both commands omit device IDs. The temporary discovery key used internally for device selection never appears in output. Use the same --state directory for all subsequent commands. A device without a usable hardware identifier can remain unidentified even after setup. Doctor may invoke an installed smartctl as the regular user. Devices uses registry and topology queries only.
+
+The reader checks for rollback-journal headers before opening SQLite with READONLY, NOFOLLOW and query_only. It rejects WAL databases because opening them may create shared memory or WAL sidecars. A hot journal can require recovery by a trusted writer. Never delete a sidecar to force a read. File checks, locks, temporary sort files, metadata access and concurrent collector writes preclude a general filesystem immutability guarantee. Use a consistent private SQLite backup for an audit.
+
+- Human-readable times use UTC ISO 8601. Byte units are decimal. A GB/h figure expresses a rate over a measured interval. It is not a prediction. SMART percentage used is device-reported wear.
+- The overview uses a rolling 24-hour window. Samples outside it can still supply an inactive device's last stored reading. An imported-only device shows a checkpoint. Stale means stored wall-clock age reached three expected periods, using a five-minute period when absent. Pilot health independently evaluates awake time. The two states can differ after sleep.
+- A partial reading may include usable fields, even with SMART exit status 4. Missing fields remain unavailable. Missing write counters are counted separately from the latest status. Qualified rates exclude flagged intervals. Cumulative totals can include sleep gaps. Short collection interruptions can still qualify. Missing SMART write counters interrupt rate eligibility.
+- The overview lists up to three recent anomalies and five processes ranked by stored write deltas from native batches ending within an hour. The displayed process counts describe the latest frame. Contributor totals are lower bounds and have no device assignment. Process bytes, logical paging, driver activity and SMART host bytes cannot be added together.
+- Headings use ANSI on capable terminals. Set NO_COLOR to disable styling. Redirected and JSON output never use color. Width uses the terminal or COLUMNS, falling back to 80. Some wide Unicode glyphs can wrap differently across terminals.
+
+### Synthetic overview excerpt
+
+```text
+writewake  •  Last 24 hours
+Monitoring  unverified • no pilot health record
+
+Synthetic NVMe  •  example-ssd  •  host fixture
+2026-01-02T12:05:00Z  •  recent  •  partial
+SMART passed    Percentage used 3%    Temperature 34 °C
+Lifetime host writes  5.32 GB
+Notice  Optional log unavailable
+2 collection attempts since 2026-01-02T12:00:00Z
+Observed host writes  204.80 MB
+Qualified peak  2.46 GB/h    Rates available for 1/1 intervals
+Last interval ending 2026-01-02T12:05:00Z  2.46 GB/h
+
+Recent anomalies  •  Last 24 hours
+2026-01-02T12:05:30Z  block-burst
+
+Process writers  •  Batches ending in the last hour
+2026-01-02T12:05:30Z  •  9/12 comparable processes
+2.50 MB  Example Editor (PID 42)
+Observed process totals are lower bounds across devices.
+```
+
+## Monitoring and engineering
+
+- `watch` is a foreground collector. See `watch --help` for cadence, bounds, detection and diagnostic options. Ctrl-C stops a foreground session. Do not start a second watcher for a running pilot.
+- `pause` and `resume` persist automatic diagnostic suppression. They neither stop sampling nor authorize tracing. The service lifecycle is separate. See [service operations](service.md).
+- `capture` can invoke a separately authorized, bounded system trace. Read [diagnostic permissions](architecture.md#privilege-boundary) before attempting it. The CLI itself stays unprivileged. `--trace-stdin` uses external evidence with unverified timing. `prune` removes an expired batch of diagnostics.
+- `process-probe` and `trace-summary` are engineering JSON tools. The latter reads stdin. `pilot-prepare`, `pilot-trust`, `pilot-reset` and managed launch arguments are operator interfaces. Reset only after diagnosing a stopped pilot. Setup and removal never happen implicitly.
+
+## Machine output and exits
+
+Use --json where shown by help. Standard output contains the requested JSON value or, for watch, a stream of values. Watch metrics and diagnostics use stderr. Export defaults to JSON. No existing history schema or JSON fields were changed.
+
+| New output | Shape |
+| --- | --- |
+| `--json` or `overview --json` | Object with asOf, since, monitoring, devices and recentAnomalies. Optional writers, lastNative and coverage reuse existing models. Each device includes machine, device, source, freshness, quality, attempts, missingWriteCounters, intervalCount and qualifiedCount. Optional fields include firstAttempt, sampleTime, smart, issue, lifetimeHostWriteBytes, observedHostWriteBytes, qualifiedPeakBytesPerSecond and latestInterval. |
+| `doctor --json` | Without history, historyStatus is "absent" and sqliteIntegrity is omitted because no check ran. Existing histories retain the boolean sqliteIntegrity field and omit historyStatus. |
+| `devices --json` | Same array shape as before. The optional id field is absent until persistent identity is available. |
+| `health --json` | Array using the overview device shape. Human status adds monitoring context. Status JSON retains its historical report shape. Use pilot-health for automated freshness checks. |
+| `--version --json` | Object containing version. Plain --version and version print the same version string. |
+| `--help --json` | Map of command names to usage, description and example. Subcommand help selects one entry. Operator topics use topic and guide. |
+
+Dates encode as Unix epoch milliseconds. Large SMART counters and exact byte totals use decimal strings. Optional fields can be absent. Do not convert missing values to zero. Keep raw output private.
+
+Successful commands normally exit 0. Usage and storage errors exit 1. Sample exits 2 after a stored attempt with no NVMe counters. Capture exits 2 for an unusable outcome, 3 for partial evidence and 130 on cancellation. A known managed-pilot configuration or safety failure can deliberately exit 0 to prevent a launchd restart loop. Always inspect pilot health for that case.

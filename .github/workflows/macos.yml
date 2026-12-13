@@ -1,0 +1,24 @@
+name: macOS offline checks
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Swift fixtures and release CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift --version
+          swift test
+          swift build -c release
+          bash -n tools/test-cli.sh
+          bin="$(swift build -c release --show-bin-path)"
+          tools/test-cli.sh "$bin/writewake"
+          "$bin/ssd-sentinel" --version --json | cmp - <("$bin/writewake" --version --json)
