@@ -12,7 +12,7 @@ public struct BlockCounters: Codable, Equatable {
 }
 
 public struct Device: Codable {
-    public let id: String?
+    public private(set) var id: String?
     public let bsdName: String
     public let model: String?
     public let capacity: UInt64?
@@ -26,6 +26,12 @@ public struct Device: Codable {
     public var relatedMedia: [String]
 
     public var monitored: Bool { internalDrive == true && solidState == true && id != nil }
+
+    public func withoutHistoryID() -> Device {
+        var copy = self
+        copy.id = nil
+        return copy
+    }
 }
 
 public enum NativeCollectors {

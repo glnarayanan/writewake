@@ -2,9 +2,10 @@
 import PackageDescription
 
 let package = Package(
-    name: "SSD Sentinel",
+    name: "Writewake",
     platforms: [.macOS(.v15)],
-    products: [.executable(name: "ssd-sentinel", targets: ["SentinelCLI"])],
+    products: [.executable(name: "writewake", targets: ["SentinelCLI"]),
+               .executable(name: "ssd-sentinel", targets: ["SentinelCLI"])],
     targets: [
         .systemLibrary(name: "CSQLite"),
         .target(name: "CProcess"),

@@ -94,10 +94,17 @@ private func show(_ reports: [DeviceReport], status: Bool) {
             Terminal.line("  Lifetime host writes  \(Terminal.bytes(smart.lifetimeWriteBytes))")
             if let warning = smart.warnings.first { Terminal.line("  Notice  \(warning)") }
         }
+        if let live = row.latestLive, live.smart?.counters["data_units_written"] == nil {
+            Terminal.line("  Latest attempt has no SMART write counter.")
+        }
         if let issue = row.latestLive?.issue { Terminal.line("  Collection: \(issue)") }
         Terminal.line("  Observed interval writes  \(Terminal.bytes(row.observedWriteBytes))")
         Terminal.line("  Intervals: \(row.intervals.count); flagged: \(row.intervals.filter { !$0.flags.isEmpty }.count)")
         Terminal.line("  Qualified peak  " + Terminal.rate(row.qualifiedPeakBytesPerSecond))
+        if !status, let last = row.intervals.last {
+            Terminal.line("  Last interval ending \(Terminal.timestamp(last.end))  \(Terminal.rate(last.writeBytesPerSecond))")
+            if !last.flags.isEmpty { Terminal.line("  " + last.flags.joined(separator: " • ")) }
+        }
         if let layer = row.activeDetectionSource { Terminal.line("  Latest detection source: \(layer)") }
         if let swap = row.latestLive?.system?.swapUsed { Terminal.line("  Swap used  \(Terminal.bytes(String(swap)))") }
         if !status {
@@ -119,8 +126,68 @@ private struct Doctor: Encodable {
     let processCoverage: ProcessCoverage?
     let smart: [String: SMART]
     let failures: [String]
-    let sqliteIntegrity: Bool
+    let sqliteIntegrity: Bool?
+    let historyStatus: String?
     let diagnostics: String
+}
+
+private func discover(state: URL, doctor: Bool, json: Bool) throws {
+    // Release the read transaction before APFS discovery and SMART subprocesses.
+    let context = try History.existing(in: state).map { history in
+        (salt: history.salt, integrity: doctor ? try history.integrity() : nil)
+    }
+    // A disposable key preserves internal selection checks without issuing
+    // device identifiers that could be mistaken for stable historical keys.
+    let registry = try NativeCollectors.devices(salt: context?.salt ?? UUID().uuidString)
+    var devices = registry
+    var failures: [String] = []
+    do { devices = try APFS.attaching(APFS.inventory(), to: registry) }
+    catch { failures.append(error.localizedDescription + "; using registry topology") }
+    let visible = context == nil ? devices.map { $0.withoutHistoryID() } : devices
+    if !json && context == nil {
+        Terminal.line("No history yet. Device IDs become available after writewake sample. Use --state DIRECTORY for an existing history.")
+    }
+    if !doctor {
+        if json { try emit(visible); return }
+        if devices.isEmpty { Terminal.line("No physical storage devices detected.") }
+        for disk in devices {
+            let identity = context == nil ? "ID pending" : disk.id ?? "unknown identity"
+            Terminal.line("\(disk.bsdName)  \(disk.model ?? "unknown model")  \(identity)  \(disk.monitored ? "eligible" : "unselected")")
+        }
+        for failure in failures { Terminal.line(failure) }
+        return
+    }
+    let executable = SmartctlProvider.discover()
+    var smart: [String: SMART] = [:]
+    if let executable {
+        let provider = SmartctlProvider(executable: executable)
+        for disk in devices where disk.monitored {
+            do { smart[disk.bsdName] = try provider.read(disk) }
+            catch { failures.append(disk.bsdName + ": " + error.localizedDescription) }
+        }
+    }
+    let result = Doctor(os: ProcessInfo.processInfo.operatingSystemVersionString,
+                        smartctlFound: executable != nil,
+                        smartctlInstall: "Install smartmontools via a trusted package source and add smartctl to PATH.",
+                        devices: visible, system: NativeCollectors.system(),
+                        bootIdentityAvailable: NativeCollectors.bootIdentity() != nil,
+                        processCoverage: try? NativeSampler().sample(devices: devices).coverage,
+                        smart: smart, failures: failures, sqliteIntegrity: context?.integrity,
+                        historyStatus: context == nil ? "absent" : nil,
+                        diagnostics: "fs_usage requires separately authorized privileged execution")
+    if json { try emit(result) }
+    else {
+        print(result.os)
+        print("smartctl: " + (result.smartctlFound ? "found" : result.smartctlInstall))
+        let integrity = result.sqliteIntegrity.map { $0 ? "ok" : "failed" } ?? "not checked (no history)"
+        Terminal.line("Physical devices: \(devices.count)  SQLite integrity: \(integrity)")
+        for (disk, sample) in smart.sorted(by: { $0.key < $1.key }) {
+            print("\(disk): \(sample.counters.count) NVMe fields; smartctl exit \(sample.exitStatus)")
+        }
+        if let coverage = result.processCoverage { print("Readable processes: \(coverage.readable)/\(coverage.listed)") }
+        for failure in failures { Terminal.line(failure) }
+        print(result.diagnostics)
+    }
 }
 
 private func run() throws {
@@ -128,30 +195,37 @@ private func run() throws {
     if values.first == "help" {
         let json = values.contains("--json")
         values.removeAll { $0 == "--json" }
-        guard values.count <= 2 else { throw SentinelError("Use ssd-sentinel help COMMAND") }
+        guard values.count <= 2 else { throw SentinelError("Use writewake help COMMAND") }
         try Guide.show(values.dropFirst().first, json: json)
         return
     }
     let rootOptions = ["-h", "--help", "--version", "--json", "--state"]
     let implicit = values.first.map { rootOptions.contains($0) } ?? true
-    let command = implicit ? "overview" : values.removeFirst()
+    let requested = implicit ? "overview" : values.removeFirst()
     if values.contains("-h") || values.contains("--help") {
-        try Guide.show(implicit ? nil : command, json: values.contains("--json"))
+        try Guide.show(implicit ? nil : requested, json: values.contains("--json"))
         return
     }
+    let command = Guide.aliases[requested] ?? requested
     var args = Arguments(values: values)
     if command == "version" || args.flag("--version") {
         let json = args.flag("--json")
         try args.done()
-        if json { try emit(["version": Terminal.version]) } else { print(Terminal.version) }
+        if json { try emit(["version": Terminal.version]) } else { print(URL(fileURLWithPath: CommandLine.arguments[0]).lastPathComponent == "ssd-sentinel" ? Terminal.version : "writewake " + Terminal.version) }
         return
     }
-    if command == "overview" {
+    if ["setup", "uninstall"].contains(command) {
+        let json = args.flag("--json")
+        try args.done()
+        try Guide.show(command, json: json)
+        return
+    }
+    if command == "overview" || command == "health" {
         let json = args.flag("--json")
         let path = try args.option("--state")
         try args.done()
         guard path?.isEmpty != true else { throw SentinelError("Supply a directory after --state") }
-        try overview(path.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? defaultState(), json: json)
+        try overview(path.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? defaultState(), json: json, healthOnly: command == "health")
         return
     }
     if command == "process-probe" {
@@ -227,6 +301,7 @@ private func run() throws {
     let known = ["doctor", "devices", "sample", "status", "report", "import", "export", "watch", "anomalies", "processes", "incidents", "inspect", "capture", "pause", "resume", "prune", "backup"]
     guard known.contains(command) else { throw SentinelError("Unknown command: " + command) }
     let stateOption = try args.option("--state")
+    guard stateOption?.isEmpty != true else { throw SentinelError("Supply a directory after --state") }
     if pilot && (stateOption == nil || explicitProvider == nil || args.values.contains("--auto-capture")) {
         throw SentinelError("Pilot watch requires --state and --smartctl and disables automatic capture")
     }
@@ -249,57 +324,24 @@ private func run() throws {
     let device = ["report", "export", "import"].contains(command) ? try args.option("--device") : nil
     let budget = try takeInt(&args, "--budget-mb", 100)
     guard (1...2000).contains(budget) else { throw SentinelError("Storage budget must be 1–2000 MB") }
+    if command == "doctor" || command == "devices" {
+        try args.done()
+        return try discover(state: state, doctor: command == "doctor", json: json)
+    }
     let history: History
-    do { history = try History(directory: state, storageBudgetBytes: budget * 1_000_000) }
+    do {
+        if Guide.queries.contains(command) {
+            history = try History(reading: state)
+        } else {
+            history = try History(directory: state, storageBudgetBytes: budget * 1_000_000)
+        }
+    }
     catch {
         if let pilotState { recordPilotStartupFailure(error, state: pilotState, storage: true) }
         throw error
     }
 
     switch command {
-    case "devices":
-        try args.done()
-        let registry = try NativeCollectors.devices(salt: history.salt)
-        let devices = (try? APFS.inventory()).map { APFS.attaching($0, to: registry) } ?? registry
-        if json { try emit(devices); return }
-        for disk in devices {
-            print("\(disk.bsdName)  \(disk.model ?? "unknown model")  \(disk.id ?? "unknown identity")  \(disk.monitored ? "selected" : "unselected")")
-        }
-    case "doctor":
-        try args.done()
-        let executable = SmartctlProvider.discover()
-        var devices = try NativeCollectors.devices(salt: history.salt)
-        var smart: [String: SMART] = [:]
-        var failures: [String] = []
-        do { devices = APFS.attaching(try APFS.inventory(), to: devices) }
-        catch { failures.append(error.localizedDescription + "; using registry topology") }
-        if let executable {
-            let provider = SmartctlProvider(executable: executable)
-            for disk in devices where disk.monitored {
-                do { smart[disk.bsdName] = try provider.read(disk) }
-                catch { failures.append(disk.bsdName + ": " + error.localizedDescription) }
-            }
-        }
-        let result = Doctor(os: ProcessInfo.processInfo.operatingSystemVersionString,
-                            smartctlFound: executable != nil,
-                            smartctlInstall: "Install smartmontools via a trusted package source and add smartctl to PATH.",
-                            devices: devices, system: NativeCollectors.system(),
-                            bootIdentityAvailable: NativeCollectors.bootIdentity() != nil,
-                            processCoverage: try? NativeSampler().sample(devices: devices).coverage,
-                            smart: smart, failures: failures, sqliteIntegrity: try history.integrity(),
-                            diagnostics: "fs_usage requires separately authorized privileged execution")
-        if json { try emit(result) }
-        else {
-            print(result.os)
-            print("smartctl: " + (result.smartctlFound ? "found" : result.smartctlInstall))
-            print("Physical devices: \(devices.count); SQLite integrity: \(result.sqliteIntegrity ? "ok" : "failed")")
-            for (disk, sample) in smart.sorted(by: { $0.key < $1.key }) {
-                print("\(disk): \(sample.counters.count) NVMe fields; smartctl exit \(sample.exitStatus)")
-            }
-            if let coverage = result.processCoverage { print("Readable processes: \(coverage.readable)/\(coverage.listed)") }
-            for failure in failures { print(failure) }
-            print(result.diagnostics)
-        }
     case "sample":
         try args.done()
         let rows = try collect(history, devices: NativeCollectors.devices(salt: history.salt),
@@ -329,16 +371,22 @@ private func run() throws {
         if command == "status" {
             let window = try history.latestNativeWindow()
             for index in reports.indices where reports[index].machine == history.machine {
-                if let window, Date().timeIntervalSince(window.end) < 360,
+                if let window, (0..<360).contains(Date().timeIntervalSince(window.end)),
                    window.qualifiedBlockDevices?.contains(reports[index].device) == true {
                     reports[index].activeDetectionSource = "block"
-                } else if let sample = reports[index].latestSMART,
+                } else if let sample = reports[index].latestLive,
+                          sample.smart?.counters["data_units_written"] != nil,
+                          sample.time <= Date(),
                           Date().timeIntervalSince(sample.time) < (sample.expectedInterval ?? 300) * 1.5 {
                     reports[index].activeDetectionSource = "smart"
                 } else { reports[index].activeDetectionSource = "unavailable or stale" }
             }
         }
-        if json { try emit(reports) } else { show(reports, status: command == "status") }
+        if json { try emit(reports) }
+        else {
+            if command == "status" { Terminal.line("Monitoring  " + (try monitoringSummary(state))) }
+            show(reports, status: command == "status")
+        }
     case "import":
         guard args.values.count == 1 else { throw SentinelError("Provide one import file") }
         let data = try readBounded(args.values[0])
@@ -411,6 +459,7 @@ private func run() throws {
     case "anomalies":
         try args.done()
         let rows = try history.anomalies()
+        if !json && !rows.isEmpty { Terminal.line("Use writewake inspect ID for trigger evidence. Rules may overlap.") }
         if json { try emit(rows) }
         else if rows.isEmpty { print("No recorded anomalies.") }
         else { for row in rows { Terminal.line("\(Terminal.timestamp(row.end))  \(row.id)  \(row.reason)") } }
@@ -537,7 +586,7 @@ do {
     try run()
 } catch {
     let topic = CommandLine.arguments.dropFirst().first.flatMap { Guide.entries[$0] == nil ? nil : $0 + " " } ?? ""
-    let message = "ssd-sentinel: " + Terminal.safe(error.localizedDescription) + "\nTry ssd-sentinel " + topic + "--help\n"
+    let message = "writewake: " + Terminal.safe(error.localizedDescription) + "\nTry writewake " + topic + "--help\n"
     FileHandle.standardError.write(Data(message.utf8))
     // launchd retries unsuccessful exits. Pilot configuration and safety failures require operator review.
     exit(CommandLine.arguments.dropFirst().first == "watch" && CommandLine.arguments.contains("--pilot") && CommandLine.arguments.contains("--launchd") ? 0 : 1)

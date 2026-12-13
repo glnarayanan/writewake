@@ -64,23 +64,28 @@ enum Guide {
             self.example = example
         }
     }
+    static let aliases = ["top": "processes", "history": "report"]
+    static let queries: Set<String> = ["overview", "health", "status", "report", "processes",
+                                       "incidents", "anomalies", "inspect", "export", "backup"]
     static let sections: [(String, [String])] = [
-        ("Start here", ["overview", "doctor", "devices", "sample"]),
-        ("Explore history", ["status", "report", "processes", "anomalies", "incidents", "inspect"]),
-        ("Monitor and diagnose", ["watch", "capture", "pause", "resume"]),
-        ("Manage data", ["export", "import", "backup", "prune"]),
-        ("Pilot and engineering", ["pilot-health", "pilot-trust", "pilot-prepare", "pilot-reset", "process-probe", "trace-summary"])
+        ("Start here", ["overview", "setup", "doctor", "status", "health"]),
+        ("Explore activity", ["top", "history", "anomalies", "incidents", "inspect", "export"]),
+        ("Controls", ["pause", "resume", "uninstall"])
     ]
-    static let entries: [String: Entry] = [
+    static let entries: [String: Entry] = {
+        var commands = [
+        "health": Entry("[--json]", "Show the latest recorded SSD health, wear and lifetime counters."),
+        "setup": Entry("", "Show setup instructions without installing anything."),
+        "uninstall": Entry("", "Show removal instructions and data safeguards."),
         "overview": Entry("[--json]", "Read the last 24 hours without opening history for writing.", "--state DIRECTORY"),
-        "status": Entry("[--json]", "Show SMART health and today's observed writes. Includes the latest detection source."),
+        "status": Entry("[--json]", "Show monitoring freshness and today's observed writes. Includes the latest detection source."),
         "report": Entry("[--today | --days N | --lifetime] [--device ID] [--json]", "Inspect host writes and qualified rates. Days range from 1 to 36500.", "--days 7 --json"),
         "processes": Entry("[--days N] [--group process|application|bundle|ownership] [--json]", "Rank process I/O from stored summaries. Defaults to the latest batch. Select 1–30 days with --days.", "--days 1 --group application"),
         "anomalies": Entry("[--json]", "List recent detection rules and their observation times."),
         "incidents": Entry("[--json]", "List anomaly and capture IDs for inspection."),
         "inspect": Entry("ID [--json]", "Review a trigger, its evidence and any subsequent capture. Get an ID from incidents.", "INCIDENT_UUID --json"),
-        "doctor": Entry("[--json]", "Check live access, dependencies and history integrity. Use a regular account."),
-        "devices": Entry("[--json]", "Discover physical storage and available block counters."),
+        "doctor": Entry("[--json]", "Check live access, dependencies and history integrity. Leaves history unchanged. Use a regular account."),
+        "devices": Entry("[--json]", "Discover physical storage without creating history. IDs require an existing history."),
         "sample": Entry("[--json]", "Persist one SMART and system sample. Requires smartctl for SSD counters."),
         "watch": Entry("[--interval 15|30|60|300] [--smart-interval N] [--count N] [--runtime N] [--history-minutes N] [--json | --quiet] [--metrics] [--smartctl PATH]",
                        "Run a foreground collector. Default native and SMART periods are 30 and 300 seconds. Ctrl-C stops it.", "--interval 30 --count 3"),
@@ -88,7 +93,7 @@ enum Guide {
         "pause": Entry("[--json]", "Pause automatic tracing only. Measurements continue."),
         "resume": Entry("[--json]", "Clear diagnostic suppression. This does not enable tracing."),
         "export": Entry("[--format json|csv] [--device ID]", "Write measurement history to stdout. Keep exports private.", "--format csv"),
-        "import": Entry("FILE [--device ID] [--json]", "Store a Sentinel archive or timestamped smartctl JSON as checkpoints.", "Examples/smartctl-checkpoint.json --device example-ssd"),
+        "import": Entry("FILE [--device ID] [--json]", "Store a Writewake archive or timestamped smartctl JSON as checkpoints.", "Examples/smartctl-checkpoint.json --device example-ssd"),
         "backup": Entry("FILE [--json]", "Save SQLite history to a new file. Choose a private directory.", "history-copy.sqlite3"),
         "prune": Entry("[--days N]", "Delete a bounded batch of expired diagnostic evidence. Default retention is 30 days.", "--days 30"),
         "process-probe": Entry("[--seconds N] [--details]", "Measure native visibility and process I/O over 1–300 seconds as JSON.", "--seconds 30"),
@@ -98,29 +103,28 @@ enum Guide {
         "pilot-prepare": Entry("--state DIRECTORY", "Reserve an empty private directory for an approved pilot."),
         "pilot-trust": Entry("[--executable | --directory | --smartctl] [--private] [--resolve] PATH", "Validate an unprivileged pilot path.", "--smartctl ABSOLUTE_PATH"),
         "version": Entry("[--json]", "Print the working version.")
-    ]
+        ]
+        for (alias, command) in aliases { commands[alias] = commands[command] }
+        return commands
+    }()
 
     static func show(_ topic: String?, json: Bool) throws {
         if json {
             guard let topic else { try emit(entries); return }
-            if let entry = entries[topic] { try emit([topic: entry]); return }
             if ["setup", "uninstall"].contains(topic) {
                 try emit(["topic": topic, "guide": "docs/service.md"])
                 return
             }
-            throw SentinelError("Unknown help topic. Try ssd-sentinel --help.")
+            if let entry = entries[topic] { try emit([topic: entry]); return }
+            throw SentinelError("Unknown help topic. Try writewake --help.")
         }
         guard let topic else {
-            Terminal.heading("SSD Sentinel  \(Terminal.version)")
-            Terminal.line("Usage  ssd-sentinel [COMMAND] [--state DIRECTORY] [options]")
+            Terminal.heading("writewake  \(Terminal.version)")
+            Terminal.line("Usage  writewake [COMMAND] [--state DIRECTORY] [options]")
             Terminal.line("Run without arguments for a read-only overview.")
             for (name, commands) in sections {
                 print()
                 Terminal.heading(name)
-                if name == "Pilot and engineering" {
-                    Terminal.line(commands.joined(separator: "  "))
-                    continue
-                }
                 for key in commands {
                     guard let entry = entries[key] else { continue }
                     let summary = String(entry.description.prefix(while: { $0 != "." }))
@@ -133,22 +137,24 @@ enum Guide {
                 }
             }
             print()
-            Terminal.line("Try  ssd-sentinel report --help  or  ssd-sentinel help setup")
-            Terminal.line("Other topics  help uninstall, --version, -h")
+            Terminal.line("Try  writewake history --days 7  or  writewake top --group application")
+            Terminal.line("More  devices, sample, watch, capture, import, backup, prune, pilot-health")
+            Terminal.line("Use writewake help COMMAND for details. See docs/cli.md for engineering tools.")
             return
         }
         if topic == "setup" || topic == "uninstall" {
-            Terminal.heading("SSD Sentinel  •  \(topic)")
+            Terminal.heading("writewake  •  \(topic)")
             Terminal.line(topic == "setup"
-                ? "Build with Swift 6 and Apple Command Line Tools. Install smartmontools separately from a trusted source. Put smartctl on PATH, then run ssd-sentinel doctor."
+                ? "Build with Swift 6 and Apple Command Line Tools. Install smartmontools separately from a trusted source. Put smartctl on PATH, then run writewake doctor. Use writewake sample twice several minutes apart for your first interval. Run writewake watch for foreground monitoring."
                 : "Stop a foreground watch with Ctrl-C. For an installed pilot, verify the loaded target before using tools/uninstall-user-agent.sh with the approved stage. It preserves data and release pairs.")
-            Terminal.line("See docs/service.md for reviewed service procedures. This command changes nothing.")
+            Terminal.line("See docs/service.md for reviewed service procedures.")
+            Terminal.line("This command changes nothing.")
             return
         }
-        guard let entry = entries[topic] else { throw SentinelError("Unknown help topic '\(topic)'. Try ssd-sentinel --help.") }
-        Terminal.heading("ssd-sentinel \(topic)")
+        guard let entry = entries[topic] else { throw SentinelError("Unknown help topic '\(topic)'. Try writewake --help.") }
+        Terminal.heading("writewake \(topic)")
         Terminal.line(entry.description)
-        Terminal.line("Usage  ssd-sentinel \(topic) \(entry.usage)")
+        Terminal.line("Usage  writewake \(topic) \(entry.usage)")
         if topic == "watch" {
             Terminal.line("Rules  --write-gb-hour N  --block-gb-hour N  --block-min-bytes N  --sustained-gb-hour N  --sustained-count N")
             Terminal.line("Optional diagnostics  --auto-capture  --capture-duration N  --capture-cooldown N  --capture-daily-limit N  --suppress-on-battery")
@@ -156,9 +162,9 @@ enum Guide {
         }
         if !topic.hasPrefix("pilot-") && !["version", "trace-summary", "process-probe"].contains(topic) {
             Terminal.line("State  --state DIRECTORY  (default ~/Library/Application Support/SSD Sentinel)")
-            if topic != "overview" { Terminal.line("Storage  --budget-mb N  (default 100)") }
+            if !["doctor", "devices"].contains(topic) && !queries.contains(aliases[topic] ?? topic) { Terminal.line("Storage  --budget-mb N  (default 100)") }
         }
         let example = entry.example.isEmpty && !entry.usage.hasPrefix("[") ? entry.usage : entry.example
-        Terminal.line("Example  ssd-sentinel \(topic)" + (example.isEmpty ? "" : " " + example))
+        Terminal.line("Example  writewake \(topic)" + (example.isEmpty ? "" : " " + example))
     }
 }

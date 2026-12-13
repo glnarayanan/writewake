@@ -1,0 +1,189 @@
+#!/bin/bash
+# Offline integration checks. Every stateful invocation uses a private test directory.
+set -eu -o pipefail
+umask 077
+bin=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+reference=
+if [[ $# == 2 ]]; then reference=$(cd "$(dirname "$2")" && pwd -P)/$(basename "$2"); fi
+cd "$(dirname "$0")/.."
+work=$(mktemp -d "${TMPDIR:-/tmp}/ssd-cli.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+state="$work/state"
+db="$state/history.sqlite3"
+"$bin" -h > "$work/help"
+"$bin" --help | cmp - "$work/help"
+for command in overview health history top doctor devices sample status report processes anomalies incidents inspect watch capture \
+    pause resume export import backup prune pilot-health pilot-reset pilot-prepare pilot-trust process-probe trace-summary version; do
+    "$bin" "$command" -h --state "$state" > "$work/sub"
+    "$bin" help "$command" | cmp - "$work/sub"
+    grep -q "writewake $command" "$work/sub"
+done
+[[ $("$bin" --version) == "$("$bin" version)" ]]
+"$bin" capture --version --state "$state" > "$work/out" 2> "$work/error" && exit 1
+"$bin" --state "$state" > "$work/empty"
+grep -q 'no history' "$work/empty"
+id=00000000-0000-4000-8000-000000000001
+for topic in setup uninstall; do
+    "$bin" "$topic" | grep 'This command'
+done
+reject_queries() {
+    for query in status history report processes top anomalies incidents inspect export health; do
+        set -- "$query"
+        if [[ $query == inspect ]]; then set -- inspect "$id"; fi
+        if "$bin" "$@" --state "$state" --json > "$work/out" 2> "$work/error"; then
+            echo "Unexpected success for $query" >&2
+            exit 1
+        fi
+        [[ ! -s $work/out && -s $work/error ]]
+    done
+}
+# Health, like overview, accepts an absent database.
+for query in status history report processes top anomalies incidents inspect export; do
+    if "$bin" "$query" --state "$state" --json > "$work/out" 2> "$work/error"; then exit 1; fi
+    grep -q 'No history found' "$work/error"
+done
+[[ ! -e $state ]]
+if "$bin" overview --bad --state "$state" > "$work/out" 2> "$work/error"; then exit 1; else [[ $? == 1 ]]; fi
+[[ ! -s $work/out && ! -e $state ]]
+grep -q 'overview --help' "$work/error"
+"$bin" import Examples/smartctl-checkpoint.json --device archived-ssd --state "$state" --json > "$work/import"
+"$bin" overview --state "$state" | grep 'checkpoint only'
+sqlite3 -bail "$db" <<'SQL'
+WITH sample(t,u,tick) AS (
+  VALUES(unixepoch()-330,'10000',1000000000),(unixepoch()-30,'10400',301000000000))
+INSERT INTO measurements(machine,device,source,timestamp,payload)
+SELECT 'fixture','example-ssd','live',t,json_object('machine','fixture','device','example-ssd',
+  'time',t*1000,'source','live','boot','fake','continuous',tick,'awake',tick,
+  'smart',json_object('counters',json_object('data_units_written',u,'percentage_used','3','temperature','34'),
+    'model','Synthetic NVMe','passed',json('true'),'exitStatus',4,'warnings',json_array('Optional log unavailable')))
+FROM sample;
+INSERT INTO native_windows(timestamp,payload) VALUES(unixepoch(),json_object(
+  'start',(unixepoch()-60)*1000,'end',unixepoch()*1000,'frames',2,'observedProcessWriteBytes','2500000',
+  'qualifiedBlockDevices',json_array('example-ssd'),
+  'latestCoverage',json_object('listed',12,'readable',10,'comparable',9,'deniedSystem',2,'deniedOtherUser',0,
+  'deniedCurrentUser',0,'deniedUnknownOwner',0,'disappeared',0,'otherFailures',0,'truncated',json('false'),
+  'withoutPriorSnapshot',1,'counterResets',0),
+  'contributors',json_array(json_object('pid',42,'start',100,'name','Example Editor','observedReadBytes','0',
+  'observedWriteBytes','2500000'))));
+INSERT INTO anomalies
+SELECT '00000000-0000-4000-8000-000000000001',unixepoch(),json_object(
+ 'id','00000000-0000-4000-8000-000000000001','machine','fixture','reason','block-burst',
+ 'thresholdBytesPerSecond',1000,'preceding',json_array(),'triggering',json_object(
+ 'time',unixepoch()*1000,'coverage',json_extract(payload,'$.latestCoverage'),
+ 'observedProcessWriteBytes','2500000','processes',json_array(),'block',json_array()))
+FROM native_windows;
+SQL
+shasum -a 256 "$db" > "$work/before"
+"$bin" --state "$state" > "$work/human"
+cat "$work/human"
+grep -q '204.80 MB' "$work/human"
+grep -q 'Example Editor' "$work/human"
+grep -q 'partial' "$work/human"
+grep -q 'block-burst' "$work/human"
+COLUMNS=38 NO_COLOR=1 "$bin" overview --state "$state" > "$work/narrow"
+perl -CSD -ne 'die "bad width/style" if /\e/ || length > 39' "$work/narrow"
+"$bin" --json --state "$state" > "$work/overview"
+printf 'ssd-sentinel-pilot-v1\n' > "$state/.pilot-state"
+"$bin" pilot-health --state "$state" > "$work/pilot"
+"$bin" overview --json --state "$state" > "$work/managed"
+[[ ! -e $state/watch.lock && ! -e $state/pilot-health.json ]]
+shasum -a 256 -c "$work/before"
+for command in status report processes incidents export anomalies; do
+    "$bin" "$command" --json --state "$state" > "$work/$command"
+done
+"$bin" inspect "$id" --state "$state" --json > "$work/inspect"
+"$bin" history --state "$state" --json | cmp - "$work/report"
+"$bin" top --state "$state" --json | cmp - "$work/processes"
+"$bin" health --state "$state" | grep 'Synthetic NVMe'
+"$bin" backup "$work/backup.sqlite3" --state "$state"
+[[ $(sqlite3 -readonly "$work/backup.sqlite3" 'PRAGMA quick_check; SELECT count(*) FROM measurements') == $'ok\n3' ]]
+"$bin" export --format csv --state "$state" > "$work/export.csv"
+grep -q 'example-ssd' "$work/export.csv"
+shasum -a 256 -c "$work/before"
+for suffix in -journal -shm -wal; do [[ ! -e $db$suffix ]]; done
+"$bin" --help --json > "$work/guide"
+"$bin" --version --json > "$work/version"
+perl -MJSON::PP - "$work" <<'PERL'
+use strict;
+use warnings;
+my %data;
+for my $key (qw(import overview status report processes incidents export anomalies guide version pilot managed)) {
+    open my $fh, '<', "$ARGV[0]/$key" or die $!;
+    local $/;
+    $data{$key}=decode_json(scalar <$fh>);
+}
+die unless $data{import}{inserted} == 1 && $data{overview}{writers}{contributors}[0]{writtenBytes} eq '2500000';
+die unless $data{overview}{recentAnomalies}[0]{disposition} eq 'block-burst';
+my ($live)=grep { $_->{device} eq 'example-ssd' } @{$data{report}};
+die unless $live->{observedWriteBytes} eq '204800000' && $live->{intervals}[0]{wallSeconds} == 300;
+die unless ref($data{status}) eq 'ARRAY' && $data{processes}{frames} == 2;
+die unless $data{incidents}[0]{id} && $data{export}{version} == 1 && @{$data{export}{measurements}} == 3;
+die unless $data{guide}{report}{description} && $data{version}{version};
+die unless $data{pilot}{status} eq 'stopped' && !$data{pilot}{watcherHoldsLock} &&
+    $data{pilot}{smartFreshness} eq 'unknown-clock' && $data{pilot}{nativeFreshness} eq 'unknown-clock' &&
+    defined $data{pilot}{storageWarning} && $data{pilot}{health}{storageBytes} > 0;
+die unless $data{managed}{monitoring} =~ /^pilot stopped/;
+PERL
+if [[ -n $reference ]]; then
+    for command in status report processes incidents export anomalies; do
+        "$reference" "$command" --json --state "$state" | cmp - "$work/$command"
+    done
+    "$reference" pilot-health --state "$state" | cmp - "$work/pilot"
+    "$reference" inspect "$id" --state "$state" --json | cmp - "$work/inspect"
+    echo 'PASS: eight legacy JSON responses match the supplied reference binary byte for byte'
+fi
+sqlite3 "$db" "UPDATE measurements SET payload=json_remove(CAST(payload AS TEXT),'$.smart')
+  WHERE id=(SELECT max(id) FROM measurements);"
+"$bin" --state "$state" > "$work/missing"
+grep -q 'Missing write counters in 1 attempts' "$work/missing"
+grep -q 'Lifetime host writes  unavailable' "$work/missing"
+sqlite3 "$db" "UPDATE measurements SET timestamp=id,payload=json_set(CAST(payload AS TEXT),'$.time',id*1000,
+  '$.smart',json_object('counters',json('{}'),'warnings',json('[]'),'exitStatus',2)) WHERE source='live';"
+"$bin" --state "$state" > "$work/stale"
+grep -q 'stale' "$work/stale"
+grep -q 'unsupported or unavailable' "$work/stale"
+# A live partial row between usable endpoints must change the old, incorrect report.
+sqlite3 -bail "$db" <<'SQL'
+DELETE FROM measurements;
+WITH fixture(tick,units,awake) AS (VALUES(0,100,0),(150,NULL,150),(300,500,300),(600,510,600),(1200,710,610),(1500,3,910))
+INSERT INTO measurements(machine,device,source,timestamp,payload)
+SELECT 'lab','A','live',tick,json_object('machine','lab','device','A','source','live','boot','b',
+ 'time',tick*1000,'continuous',tick*1000000000,'awake',awake*1000000000,
+ 'smart',json_object('exitStatus',4,'warnings',json_array(),'counters',
+ json_patch(json_object('host_reads',cast(tick as text)),json_object('data_units_written',cast(units as text)))))
+FROM fixture ORDER BY tick;
+INSERT INTO measurements(machine,device,source,timestamp,payload)
+SELECT 'lab','B','live',timestamp,json_set(payload,'$.device','B') FROM measurements WHERE timestamp=300;
+SQL
+"$bin" history --json --state "$state" > "$work/bridge"
+"$bin" history --state "$state" > "$work/bridge-human"
+grep -q '312.32 MB' "$work/bridge-human"
+perl -MJSON::PP -0777 -ne '
+    my ($a,$b) = @{decode_json($_)};
+    die unless $a->{observedWriteBytes} eq "312320000" && @{$a->{intervals}} == 4;
+    die if defined $a->{intervals}[0]{writeBytesPerSecond} || defined $a->{intervals}[2]{writeBytesPerSecond};
+    die unless abs($a->{qualifiedPeakBytesPerSecond} - 5120000/300) < 0.01;
+    die if defined $b->{observedWriteBytes};
+' "$work/bridge"
+if [[ -n $reference ]]; then
+    "$reference" report --json --state "$state" > "$work/old"
+    perl -MJSON::PP -0777 -ne 'die unless decode_json($_)->[0]{observedWriteBytes} eq "107520000"' "$work/old"
+fi
+"$bin" export --state "$state" > "$work/archive"
+"$bin" import "$work/archive" --state "$work/imported" >/dev/null
+"$bin" history --state "$work/imported" --json | perl -MJSON::PP -0777 -ne '
+    my $a = decode_json($_)->[0];
+    die unless $a->{importedCheckpoints} == 6 && !defined $a->{observedWriteBytes};
+'
+sqlite3 "$db" "DELETE FROM measurements; DELETE FROM native_windows; DELETE FROM anomalies;"
+for query in status history anomalies incidents health; do
+    [[ $("$bin" "$query" --state "$state" --json) == '[]' ]]
+done
+sqlite3 "$db" 'PRAGMA journal_mode=WAL;'
+reject_queries
+[[ ! -e $db-shm && ! -e $db-wal ]]
+sqlite3 "$db" "PRAGMA journal_mode=DELETE; PRAGMA user_version=4;"
+reject_queries
+if "$bin" --state "$state" --json > "$work/out" 2> "$work/error"; then exit 1; fi
+[[ ! -s $work/out && $(sqlite3 -readonly "$db" 'PRAGMA user_version;') == 4 ]]
+echo 'PASS: offline help, version, read-only overview, widths, error channels, data states and JSON contracts'

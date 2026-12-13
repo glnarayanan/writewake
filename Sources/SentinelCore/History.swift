@@ -32,10 +32,36 @@ public final class History {
     public let machine: String
     public let salt: String
 
-    // Opening an overview must never create state, change journaling or run migrations.
+    // Only a genuinely absent history permits first-run discovery. Never recover
+    // from an unsafe path, unreadable database or schema error with a new salt.
+    public static func existing(in directory: URL) throws -> History? {
+        guard geteuid() != 0, geteuid() == getuid() else {
+            throw SentinelError("Run discovery as the regular account that owns the history")
+        }
+        func exists(_ path: String) throws -> Bool {
+            var info = stat()
+            if lstat(path, &info) == 0 { return true }
+            if errno == ENOENT { return false }
+            throw SentinelError("Cannot inspect history. Check --state and its permissions.")
+        }
+        guard try exists(directory.path) else { return nil }
+        try checkPrivate(directory.path, isDirectory: true)
+        let path = directory.appendingPathComponent("history.sqlite3").path
+        if try exists(path) { return try History(reading: directory) }
+        for suffix in ["-journal", "-wal", "-shm"] where try exists(path + suffix) {
+            throw SentinelError("History file missing beside SQLite recovery files. Verify --state and your backup.")
+        }
+        return nil
+    }
+
+    // Opening a query must never create state, change journaling or run migrations.
     public init(reading directory: URL) throws {
         guard geteuid() != 0, geteuid() == getuid() else {
             throw SentinelError("Read history from the regular account that owns it")
+        }
+        var attributes = stat()
+        if lstat(directory.appendingPathComponent("history.sqlite3").path, &attributes) != 0 && errno == ENOENT {
+            throw SentinelError("No history found. Check --state or use writewake setup to start collecting.")
         }
         try Self.checkPrivate(directory.path, isDirectory: true)
         guard let resolved = realpath(directory.path, nil) else {
@@ -46,6 +72,14 @@ public final class History {
         try Self.checkPrivate(path, isDirectory: false)
         for suffix in ["-journal", "-wal", "-shm"] {
             try Self.checkPrivate(path + suffix, isDirectory: false, allowMissing: true)
+        }
+        // Supported histories use DELETE journals. Even a read-only WAL open can create sidecars.
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw SentinelError("Cannot read database header") }
+        defer { close(fd) }
+        var versions = [UInt8](repeating: 0, count: 2)
+        guard pread(fd, &versions, 2, 18) == 2, versions == [1, 1] else {
+            throw SentinelError("Expected a rollback-journal SQLite history. Use a consistent SQLite backup for WAL data.")
         }
         var handle: OpaquePointer?
         guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
@@ -58,11 +92,14 @@ public final class History {
             try Self.execute(connection, "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN;")
             try Self.statement(connection, "PRAGMA user_version") { query in
                 guard sqlite3_step(query) == SQLITE_ROW, sqlite3_column_int(query, 0) == 5 else {
-                    throw SentinelError("Overview requires history schema 5. Check the database version and backup before upgrading.")
+                    throw SentinelError("Reading requires history schema 5. Check the database version and backup before upgrading.")
                 }
             }
             machine = try Self.readIdentity(connection, key: "machine")
             salt = try Self.readIdentity(connection, key: "salt")
+            guard !machine.isEmpty, !salt.isEmpty else {
+                throw SentinelError("History identity is incomplete. Check your backup.")
+            }
             db = connection
         } catch {
             sqlite3_close(connection)
@@ -108,7 +145,7 @@ public final class History {
             throw SentinelError("Storage budget must be 512,000–2,000,000,000 bytes")
         }
         guard geteuid() != 0, geteuid() == getuid() else {
-            throw SentinelError("Use a regular user account for SSD Sentinel history")
+            throw SentinelError("Use a regular user account for Writewake history")
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])

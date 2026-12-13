@@ -2,6 +2,15 @@ import Darwin
 import Foundation
 import SentinelCore
 
+func monitoringSummary(_ state: URL) throws -> String {
+    if FileManager.default.fileExists(atPath: state.appendingPathComponent(".pilot-state").path) {
+        let pilot = try pilotStatus(PilotState(state.path))
+        return "pilot \(pilot.status) • native \(pilot.nativeFreshness) • SMART \(pilot.smartFreshness)"
+    } else {
+        return "unverified • no pilot health record"
+    }
+}
+
 private struct Overview: Encodable {
     struct Device: Encodable {
         let machine: String
@@ -64,13 +73,10 @@ private struct Overview: Encodable {
     let lastNative: Date?
     let coverage: ProcessCoverage?
 
-    init(state: URL) throws {
+    init(state: URL, healthOnly: Bool) throws {
         asOf = Date()
         since = asOf.addingTimeInterval(-86400)
-        let path = state.appendingPathComponent("history.sqlite3").path
-        var info = stat()
-        if lstat(path, &info) != 0 {
-            guard errno == ENOENT else { throw SentinelError("Cannot inspect history. Check --state and its permissions.") }
+        guard let history = try History.existing(in: state) else {
             monitoring = "no history"
             devices = []
             recentAnomalies = []
@@ -79,13 +85,7 @@ private struct Overview: Encodable {
             coverage = nil
             return
         }
-        if FileManager.default.fileExists(atPath: state.appendingPathComponent(".pilot-state").path) {
-            let pilot = try pilotStatus(PilotState(state.path))
-            monitoring = "pilot \(pilot.status) • native \(pilot.nativeFreshness) • SMART \(pilot.smartFreshness)"
-        } else {
-            monitoring = "unverified • no pilot health record"
-        }
-        let history = try History(reading: state)
+        monitoring = try monitoringSummary(state)
         let samples = try history.overviewSamples(since: since)
         let now = asOf, start = since
         let live = Dictionary(grouping: samples.filter { $0.source == "live" && $0.time >= start }) {
@@ -93,6 +93,13 @@ private struct Overview: Encodable {
         }
         devices = Reports.summarize(samples, since: since).map {
             Device($0, recent: live[[$0.machine, $0.device]] ?? [], now: now)
+        }
+        if healthOnly {
+            recentAnomalies = []
+            writers = nil
+            lastNative = nil
+            coverage = nil
+            return
         }
         recentAnomalies = try history.recentAnomalies(since: since)
         let windows = try history.windows(since: now.addingTimeInterval(-3600), limit: 240)
@@ -102,12 +109,13 @@ private struct Overview: Encodable {
         writers = windows.isEmpty ? nil : ProcessReport(windows: windows, grouping: .process)
     }
 
-    func display() {
-        Terminal.heading("SSD Sentinel  •  Last 24 hours")
+    func display(healthOnly: Bool) {
+        Terminal.heading(healthOnly ? "writewake  •  Latest stored SSD health" : "writewake  •  Last 24 hours")
         Terminal.line("Monitoring  \(monitoring)")
         if devices.isEmpty {
-            Terminal.line("No stored SSD samples here. Run ssd-sentinel doctor, then ssd-sentinel sample.")
-            Terminal.line("For another history use ssd-sentinel overview --state DIRECTORY.")
+            Terminal.line("No stored SSD samples here. Run writewake doctor, then writewake sample.")
+            Terminal.line("For another history use writewake overview --state DIRECTORY.")
+            if lastNative == nil && recentAnomalies.isEmpty { return }
         }
         for row in devices {
             print()
@@ -121,6 +129,10 @@ private struct Overview: Encodable {
             Terminal.line("SMART \(passed)    Percentage used \(wear)    Temperature \(temp)")
             Terminal.line("Lifetime host writes  \(Terminal.bytes(row.lifetimeHostWriteBytes))")
             if let issue = row.issue ?? row.smart?.warnings.first { Terminal.line("Notice  \(issue)") }
+            if healthOnly {
+                Terminal.line("Source  " + (row.source ?? "unknown"))
+                continue
+            }
             if row.source != "live" { Terminal.line("Imported checkpoint excluded from live totals."); continue }
             if let first = row.firstAttempt {
                 Terminal.line("\(row.attempts) collection attempts since \(Terminal.timestamp(first))")
@@ -137,13 +149,14 @@ private struct Overview: Encodable {
                 if !interval.flags.isEmpty { Terminal.line(interval.flags.joined(separator: " • ")) }
             } else { Terminal.line("Need two comparable live samples for an interval.") }
         }
+        if healthOnly { return }
         print()
         Terminal.heading("Recent anomalies  •  Last 24 hours")
         if recentAnomalies.isEmpty { Terminal.line("None recorded in this window.") }
         for event in recentAnomalies { Terminal.line("\(Terminal.timestamp(event.time))  \(event.disposition)") }
         print()
         Terminal.heading("Process writers  •  Batches ending in the last hour")
-        if let lastNative, let coverage {
+        if let lastNative, let coverage, lastNative >= asOf.addingTimeInterval(-3600) {
             Terminal.line("\(Terminal.timestamp(lastNative))  •  \(coverage.comparable)/\(coverage.listed) comparable processes")
         }
         if let writers, !writers.contributors.isEmpty {
@@ -153,11 +166,13 @@ private struct Overview: Encodable {
             Terminal.line("Observed process totals are lower bounds across devices.")
         } else { Terminal.line("No recent contributor evidence available.") }
         print()
-        Terminal.line("Explore  report --days 7  •  incidents  •  --help")
+        Terminal.line("Explore  history --days 7  •  incidents  •  --help")
     }
 }
 
-func overview(_ state: URL, json: Bool) throws {
-    let result = try Overview(state: state)
-    if json { try emit(result) } else { result.display() }
+func overview(_ state: URL, json: Bool, healthOnly: Bool = false) throws {
+    let result = try Overview(state: state, healthOnly: healthOnly)
+    if json {
+        if healthOnly { try emit(result.devices) } else { try emit(result) }
+    } else { result.display(healthOnly: healthOnly) }
 }
