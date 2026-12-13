@@ -210,7 +210,7 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
     var nextNativePersistence = clock.now
     var nextNative = clock.now
     var nextPrune = clock.now
-    var precedingSMART: [String: StorageSample] = [:]
+    var precedingSMART: [String: SMARTWriteChain] = [:]
     var lastMeasurements: [String: StorageSample] = [:]
     var awaitingFollowup: [UUID] = []
     var iterations = 0
@@ -313,9 +313,8 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
                 if let pilot { pilot.health.persisted(native: frame.issue == nil, smart: smartOkay, now: pilot.now) }
                 for sample in samples {
                     lastMeasurements[sample.device] = sample
-                    guard sample.smart?.counters["data_units_written"] != nil else { continue }
-                    guard let old = precedingSMART.updateValue(sample, forKey: sample.device),
-                          let interval = Interval(old, sample) else { continue }
+                    guard let interval = precedingSMART[sample.device, default: SMARTWriteChain()].observe(sample)
+                    else { continue }
                     for rule in detector.smart(interval, device: sample.device) {
                         anomalies.append(anomaly(rule, smart: .init(device: sample.device, interval: interval)))
                     }

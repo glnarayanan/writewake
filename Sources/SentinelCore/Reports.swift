@@ -19,11 +19,23 @@ public enum Reports {
         let groups = Dictionary(grouping: measurements) { Identity(machine: $0.machine, device: $0.device) }
         return groups.map { identity, rows in
             let live = rows.filter { $0.source == "live" }
-            // Keep a chain of usable SMART samples. Failed reads remain visible in latestLive.
-            let usable = live.filter { $0.smart?.counters.isEmpty == false }
-            let intervals = zip(usable, usable.dropFirst()).compactMap { previous, next -> Interval? in
-                if let since, min(previous.time, next.time) < since { return nil }
-                return Interval(previous, next)
+            // Keep partial health evidence visible independently of write accounting.
+            let latestSMART = live.last { $0.smart?.counters.isEmpty == false }
+            var chain = SMARTWriteChain()
+            let lastWrite = live.lastIndex(where: \.hasWriteUnits) ?? -1
+            var previous: StorageSample?
+            var anchored = false
+            let intervals = live.enumerated().compactMap { index, sample -> Interval? in
+                let bridging = anchored && index <= lastWrite
+                let writeInterval = chain.observe(sample)
+                if sample.hasWriteUnits { anchored = true }
+                // Keep read-only head/tail intervals outside a completed write bridge.
+                guard sample.smart?.counters.isEmpty == false else { return nil }
+                defer { previous = sample }
+                guard let interval = writeInterval ?? (bridging ? nil : previous.flatMap { Interval($0, sample) })
+                else { return nil }
+                if let since, min(interval.start, interval.end) < since { return nil }
+                return interval
             }
             var total: UInt128 = 0
             var observed = false
@@ -36,7 +48,7 @@ public enum Reports {
                 observed = true
             }
             return DeviceReport(machine: identity.machine, device: identity.device, latestLive: live.last,
-                                latestSMART: usable.last, latestCheckpoint: rows.filter { $0.source != "live" }.max { $0.time < $1.time },
+                                latestSMART: latestSMART, latestCheckpoint: rows.filter { $0.source != "live" }.max { $0.time < $1.time },
                                 importedCheckpoints: rows.count - live.count,
                                 observedWriteBytes: observed && !overflow ? String(total) : nil,
                                 qualifiedPeakBytesPerSecond: intervals.compactMap(\.writeBytesPerSecond).max(),

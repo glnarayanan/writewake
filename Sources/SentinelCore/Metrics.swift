@@ -119,6 +119,7 @@ public struct StorageSample: Codable {
     public var system: SystemMetrics?
     public var issue: String?
     public var expectedInterval: Double?
+    var hasWriteUnits: Bool { smart?.counters["data_units_written"].flatMap(UInt128.init) != nil }
 
     public init(machine: String, device: String, time: Date, source: String,
                 boot: String? = nil, continuous: UInt64? = nil, awake: UInt64? = nil,
@@ -137,6 +138,48 @@ public struct StorageSample: Codable {
     }
 }
 
+/// Feed committed measurements in insertion order, one chain per machine and device.
+/// Missing attempts invalidate the rate even when manual retries fit inside one cadence.
+public struct SMARTWriteChain {
+    private var anchor: StorageSample?
+    private var missed = false
+    private var lastCompanion: [String: UInt128] = [:]
+    private var resets: Set<String> = []
+
+    public init() {}
+
+    public mutating func observe(_ sample: StorageSample) -> Interval? {
+        guard sample.source == "live" else { return nil }
+        if let anchor, anchor.machine != sample.machine || anchor.device != sample.device {
+            self = SMARTWriteChain()
+        }
+        // A partial row can reveal a reset that has recovered by the next write endpoint.
+        if let anchor, missed || !sample.hasWriteUnits {
+            for key in ["host_writes", "data_units_read", "host_reads"] {
+                guard let value = sample.smart?.counters[key].flatMap(UInt128.init) else { continue }
+                let prior = lastCompanion[key] ?? anchor.smart?.counters[key].flatMap(UInt128.init)
+                if let prior, value < prior { resets.insert(key) }
+                lastCompanion[key] = value
+            }
+        }
+        guard sample.hasWriteUnits else {
+            if let ns = sample.smart?.namespace, let old = anchor?.smart?.namespace, old != ns {
+                self = SMARTWriteChain()
+            }
+            missed = true
+            return nil
+        }
+        defer {
+            anchor = sample
+            missed = false
+            lastCompanion.removeAll(keepingCapacity: true)
+            resets.removeAll(keepingCapacity: true)
+        }
+        guard let anchor else { return nil }
+        return Interval(anchor, sample, missedWriteAttempt: missed, resets: resets)
+    }
+}
+
 public struct Interval: Codable {
     public let start: Date
     public let end: Date
@@ -152,6 +195,11 @@ public struct Interval: Codable {
     public let flags: [String]
 
     public init?(_ previous: StorageSample, _ current: StorageSample, expectedSeconds: Double? = nil) {
+        self.init(previous, current, expectedSeconds: expectedSeconds, missedWriteAttempt: false, resets: [])
+    }
+
+    fileprivate init?(_ previous: StorageSample, _ current: StorageSample, expectedSeconds: Double? = nil,
+                      missedWriteAttempt: Bool, resets: Set<String>) {
         guard previous.machine == current.machine, previous.device == current.device,
               previous.source == "live", current.source == "live" else { return nil }
         start = previous.time
@@ -172,13 +220,14 @@ public struct Interval: Codable {
         if let continuousSeconds, let active, continuousSeconds - active > 2 {
             flags.append("sleep gap")
         }
+        if missedWriteAttempt { flags.append("intervening SMART write counter unavailable") }
         wallSeconds = continuousSeconds
         awakeSeconds = active
         func delta(_ key: String) -> String? {
             guard previous.smart?.namespace == current.smart?.namespace,
                   let before = previous.smart?.counters[key].flatMap(UInt128.init),
                   let after = current.smart?.counters[key].flatMap(UInt128.init) else { return nil }
-            guard after >= before else {
+            guard after >= before, !resets.contains(key) else {
                 flags.append("counter decreased: " + key)
                 return nil
             }
