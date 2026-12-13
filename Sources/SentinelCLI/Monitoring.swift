@@ -1,0 +1,376 @@
+import Darwin
+import Foundation
+import SentinelCore
+
+struct IncidentDetail: Encodable {
+    let anomaly: Anomaly?
+    let captures: [Incident]
+    let nextObservation: NativeFrame?
+}
+
+final class SignalScope {
+    let cancellation = CaptureCancellation()
+    private var handlers: [DispatchSourceSignal] = []
+
+    init() {
+        for code in [SIGINT, SIGTERM] {
+            signal(code, SIG_IGN)
+            let handler = DispatchSource.makeSignalSource(signal: code, queue: .global())
+            handler.setEventHandler { [cancellation] in cancellation.cancel() }
+            handler.resume()
+            handlers.append(handler)
+        }
+    }
+
+    deinit {
+        for handler in handlers { handler.cancel() }
+        signal(SIGINT, SIG_DFL)
+        signal(SIGTERM, SIG_DFL)
+    }
+}
+
+final class StateLock {
+    private let fd: Int32
+    init(directory: URL, name: String) throws {
+        let candidate = open(directory.appendingPathComponent(name).path, O_CREAT | O_RDONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard candidate >= 0 else { throw SentinelError("Could not open \(name)") }
+        var info = stat()
+        guard fstat(candidate, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_uid == getuid(), info.st_nlink == 1, info.st_mode & 0o077 == 0 else {
+            close(candidate)
+            throw SentinelError("Unsafe state lock")
+        }
+        guard flock(candidate, LOCK_EX | LOCK_NB) == 0 else {
+            close(candidate)
+            throw SentinelError("Another operation holds \(name)")
+        }
+        fd = candidate
+    }
+
+    deinit { close(fd) }
+}
+
+func takeInt(_ args: inout Arguments, _ name: String, _ defaultValue: Int) throws -> Int {
+    guard let value = try args.option(name) else { return defaultValue }
+    guard let result = Int(value) else { throw SentinelError("Invalid integer for " + name) }
+    return result
+}
+
+func takeRate(_ args: inout Arguments, _ name: String, _ defaultValue: Double) throws -> Double {
+    let value = try args.option(name) ?? String(defaultValue)
+    guard let rate = Double(value), rate > 0, rate.isFinite else { throw SentinelError("Invalid rate for " + name) }
+    return rate / 3600 * 1e9
+}
+
+func describe(_ anomaly: Anomaly) {
+    Terminal.line("\(anomaly.id)  \(Terminal.timestamp(anomaly.end))  \(anomaly.reason)")
+    let device = anomaly.trigger?.device ?? anomaly.smartTrigger?.device ?? "machine-wide"
+    Terminal.line("  Scope: \(device)")
+    let bytes = anomaly.trigger?.bytesWritten.map(String.init) ?? anomaly.smartTrigger?.interval.writeBytes
+        ?? anomaly.process.map { String($0.writtenBytes) }
+    if anomaly.detection?.periodStart == nil, let bytes { Terminal.line("  Trigger interval writes: \(bytes) bytes") }
+    if let detection = anomaly.detection {
+        Terminal.line("  \(detection.layer.rawValue) \(detection.rule): \(detection.observed) \(detection.units); threshold \(detection.threshold)")
+        if let start = detection.periodStart, let end = detection.periodEnd {
+            Terminal.line("  Evaluated period: \(Terminal.timestamp(start)) to \(Terminal.timestamp(end))")
+        }
+        if let baseline = detection.baseline {
+            Terminal.line("  Baseline: \(baseline) from \(detection.baselineObservations) observations")
+        }
+    }
+    if let disposition = anomaly.captureDisposition { Terminal.line("  Capture: \(disposition)") }
+    Terminal.line("  Pre-trigger frames: \(anomaly.preceding.count); trigger frames: \(anomaly.triggeringWindow?.count ?? 1)")
+    for writer in (anomaly.triggeringWindow.flatMap(NativeWindow.init)?.contributors.prefix(5) ?? []) {
+        Terminal.line("  Observed interval contributor: \(writer.application ?? writer.name ?? "unresolved"), \(writer.observedWriteBytes) bytes")
+    }
+}
+
+func describe(_ incident: Incident) {
+    Terminal.line("\(incident.id)  \(incident.disposition)")
+    if let anomalyID = incident.anomalyID { Terminal.line("  Trigger: \(anomalyID)") }
+    if let trace = incident.trace {
+        let summary = trace.summary
+        let assessment = trace.assessment
+        let duration = String(format: "%.2f s", trace.ended.timeIntervalSince(trace.started))
+        let coverage = assessment.supportedFraction.map { String(format: "%.1f%%", $0 * 100) } ?? "unavailable"
+        Terminal.line("  Trace \(duration), execution \(assessment.execution), collection \(assessment.collection), evidence \(assessment.evidence)")
+        Terminal.line("  Parsing \(assessment.parsing), \(assessment.supportedLines)/\(summary.lines) supported (\(coverage)), \(summary.malformed) malformed, \(summary.unsupported) unsupported")
+        Terminal.line("  Relevant events: \(assessment.relevantLines), excluded: \(summary.excluded). Detail limits: \(summary.overflowEvents) overflow, \(summary.unknownDeviceEvents ?? 0) unknown disk, \(summary.missingByteEvents ?? 0) missing byte counts")
+        if let guidance = trace.guidance { Terminal.line("  Next check: " + guidance) }
+        let operations = summary.eventsByOperation ?? [:]
+        for op in Set(operations.keys).union(summary.bytesByOperation?.keys.map { $0 } ?? []).sorted() {
+            Terminal.line("  \(op): \(operations[op].map(String.init) ?? "unknown") events, \(summary.bytesByOperation?[op].map(String.init) ?? "unknown") bytes")
+        }
+        let categories = (summary.bytesByCategory ?? [:]).sorted {
+            $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key
+        }.prefix(3)
+        if !categories.isEmpty {
+            Terminal.line("  Top trace categories: " + categories.map { "\($0.key) \($0.value) B" }.joined(separator: ", "))
+        }
+    }
+    for (device, delta) in incident.hostIntervals.sorted(by: { $0.key < $1.key }) {
+        let seconds = delta.wallSeconds.map { String(format: "%.3f s", $0) } ?? "unknown duration"
+        Terminal.line("  SMART \(device.prefix(12)): \(delta.writeBytes ?? "unavailable") host write bytes over \(seconds)")
+        if let block = incident.after?.frame?.block.first(where: { $0.device == device }) {
+            let window = String(format: "%.3f s", block.elapsedSeconds)
+            Terminal.line("  Block driver: \(block.bytesWritten.map(String.init) ?? "unavailable") write bytes over \(window)")
+            if let bytes = block.bytesWritten, let host = delta.writeBytes.flatMap(Double.init), host > 0 {
+                Terminal.line("  Block vs. SMART write difference: " + String(format: "%+.2f%%", (Double(bytes) - host) / host * 100))
+            }
+        }
+    }
+    for block in incident.after?.frame?.block ?? [] where incident.hostIntervals[block.device] == nil {
+        Terminal.line("  Block \(block.device.prefix(12)): \(block.bytesWritten.map(String.init) ?? "unavailable") write bytes")
+    }
+    if let frame = incident.after?.frame {
+        let window = frame.elapsedSeconds.map { String(format: "%.3f s", $0) } ?? "unknown duration"
+        Terminal.line("  Observed process write deltas: \(frame.observedProcessWriteBytes) bytes over \(window), \(frame.coverage.comparable) comparable processes")
+        for row in frame.processes.prefix(3) where row.writtenBytes > 0 {
+            Terminal.line("    \(row.application ?? row.name ?? "PID " + String(row.pid)): \(row.writtenBytes) interval write bytes")
+        }
+    }
+    if incident.before != nil, incident.after != nil {
+        Terminal.line("  Logical swap-outs: \(incident.logicalSwapOutBytes ?? "unavailable") bytes, swap-used change: \(incident.swapUsedChangeBytes ?? "unavailable") bytes")
+    }
+    let warnings = (incident.before?.issues ?? []) + (incident.after?.issues ?? [])
+        + ((incident.before?.smart ?? []) + (incident.after?.smart ?? [])).flatMap { $0.smart?.warnings ?? [] }
+    for item in Set(warnings).sorted() { Terminal.line("  Collection: \(item)") }
+    Terminal.line("  Windows and accounting layers differ. Swap correlation and process totals do not establish physical attribution.")
+    if incident.trace?.status == "external-input" { Terminal.line("  External trace input has unverified provenance and timing.") }
+
+}
+
+func capture(_ history: History, state: URL, policy: CapturePolicy, anomaly: UUID?, automatic: Bool,
+             externalInput: Bool = false, cancellation: CaptureCancellation) throws -> Incident {
+    let pending = Incident(anomalyID: anomaly, disposition: "Capture started or interrupted before finalization")
+    let lock: StateLock
+    do { lock = try StateLock(directory: state, name: "capture.lock") }
+    catch {
+        let suppressed = Incident(id: pending.id, time: pending.time, anomalyID: anomaly,
+                                  disposition: "Capture lock unavailable: " + error.localizedDescription)
+        try history.recordIncident(suppressed)
+        return suppressed
+    }
+    return try withExtendedLifetime(lock) {
+        let battery = NativeCollectors.system().powerSource?.lowercased().contains("battery")
+        if let reason = try history.beginCapture(pending, automatic: automatic, policy: policy, battery: battery) {
+            return Incident(id: pending.id, time: pending.time, anomalyID: anomaly, disposition: reason)
+        }
+        let sampler = NativeSampler()
+        let provider = SmartctlProvider.discover().map(SmartctlProvider.init)
+        func snapshot(before: Bool) -> CaptureSnapshot {
+            let time = Date()
+            let system = NativeCollectors.system()
+            var devices: [Device] = []
+            var issues: [String] = []
+            do { devices = try NativeCollectors.devices(salt: history.salt) }
+            catch { issues.append(error.localizedDescription) }
+            var frame: NativeFrame?
+            if !before { frame = try? sampler.sample(devices: devices, system: system) }
+            let smart = measure(history, devices: devices, provider: provider, system: system)
+            if before { frame = try? sampler.sample(devices: devices, system: system) }
+            issues.append(contentsOf: smart.compactMap(\.issue))
+            if let issue = frame?.issue { issues.append(issue) }
+            if devices.isEmpty { issues.append("No physical disks discovered") }
+            return CaptureSnapshot(time: time, frame: frame, system: system, smart: smart, blockCounters: devices,
+                                   issues: issues, cumulativeLeaders: sampler.currentLeaders())
+        }
+        // Inventory can cost a subprocess launch, so collect it only for captures and reporting.
+        let relationships = (try? APFS.inventory()) ?? [:]
+        let before = snapshot(before: true)
+        var trace: TraceRun?
+        let disposition: String
+        do {
+            let inventory = APFS.attaching(relationships, to: before.blockCounters)
+            let disks = Set(inventory.filter(\.monitored).flatMap { [$0.bsdName] + $0.relatedMedia })
+            guard !disks.isEmpty else { throw SentinelError("No monitored disk selectors available") }
+            trace = try externalInput
+                ? TraceCapture.readStandardInput(duration: policy.duration, devices: disks, cancellation: cancellation)
+                : TraceCapture.run(duration: policy.duration, devices: disks, cancellation: cancellation)
+            disposition = trace?.assessment.outcome ?? "Trace unavailable"
+        } catch { disposition = "Trace unavailable: " + error.localizedDescription }
+        let after = snapshot(before: false)
+        let result = Incident(id: pending.id, time: pending.time, anomalyID: anomaly, disposition: disposition,
+                              before: before, after: after, trace: trace)
+        try history.recordIncident(result)
+        return result
+    }
+}
+
+func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, historySeconds: Int, count: Int?, runtime: Int,
+           detection: DetectionPolicy, capturePolicy: CapturePolicy, automatic: Bool,
+           cancellation: CaptureCancellation, json: Bool, quiet: Bool,
+           providerOverride: SmartctlProvider? = nil, pilot: PilotSession? = nil)
+    throws -> (iterations: Int, peakMilliseconds: Double, peakCPUPercent: Double) {
+    let sampler = NativeSampler(historySeconds: historySeconds)
+    let provider = providerOverride ?? SmartctlProvider.discover().map(SmartctlProvider.init)
+    let clock = ContinuousClock()
+    let stop = runtime > 0 ? clock.now.advanced(by: .seconds(runtime)) : nil
+    var nextSMART = clock.now
+    var nextNativePersistence = clock.now
+    var nextNative = clock.now
+    var nextPrune = clock.now
+    var precedingSMART: [String: StorageSample] = [:]
+    var lastMeasurements: [String: StorageSample] = [:]
+    var awaitingFollowup: [UUID] = []
+    var iterations = 0
+    var peakMilliseconds = 0.0
+    var peakCPUPercent = 0.0
+    var pending: [NativeFrame] = []
+    var detector = Detector(policy: detection)
+    func log(_ error: Error) { FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)) }
+
+    while pilot?.health.pausedReason == nil, !cancellation.cancelled, count.map({ iterations < $0 }) ?? true {
+        let deadline = stop.map { min($0, nextNative) } ?? nextNative
+        let delay = clock.now.duration(to: deadline).components
+        cancellation.wait(seconds: Double(delay.seconds) + Double(delay.attoseconds) / 1e18)
+        if cancellation.cancelled || (stop.map { clock.now >= $0 } ?? false) { break }
+        let woke = pilot?.observeWake() ?? false
+        let priorNativeFailures = pilot?.health.nativeFailures
+        let priorStorageWarning = pilot.map { $0.health.storageBytes >= $0.policy.storageWarning }
+        if let pilot {
+            try pilot.checkStorage()
+            if pilot.health.pausedReason != nil { break }
+        }
+        var storageError: String?
+        var persistenceAttempted = false
+        func reportStorageError(_ error: Error) {
+            storageError = error.localizedDescription
+            log(error)
+        }
+        let start = clock.now
+        let CPU = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+        let devices: [Device]
+        var discoveryIssue: String?
+        do { devices = try NativeCollectors.devices(salt: history.salt) }
+        catch { log(error); discoveryIssue = error.localizedDescription; devices = [] }
+        let activeDevices = Set(devices.filter(\.monitored).compactMap(\.id))
+        detector.retainDevices(activeDevices)
+        precedingSMART = precedingSMART.filter { activeDevices.contains($0.key) }
+        lastMeasurements = lastMeasurements.filter { activeDevices.contains($0.key) }
+        let system = NativeCollectors.system()
+        let frame = try sampler.sample(devices: devices, system: system, discoveryIssue: discoveryIssue)
+        if !awaitingFollowup.isEmpty {
+            do { try history.recordFollowups(awaitingFollowup, frame: frame) } catch { reportStorageError(error) }
+            awaitingFollowup.removeAll(keepingCapacity: true)
+        }
+        if let pilot {
+            if let issue = frame.issue {
+                pilot.health.nativeFailures += 1
+                pilot.health.nativeIssue = String(issue.prefix(512))
+            } else {
+                pilot.health.nativeFailures = 0
+                pilot.health.nativeIssue = nil
+            }
+        }
+        pending.append(frame)
+        if pending.count > 240 { pending.removeFirst() }
+        if json { try emit(frame) }
+        else if !quiet {
+            print("\(Terminal.timestamp(frame.time)): processes \(frame.coverage.readable)/\(frame.coverage.listed), block intervals \(frame.block.count)")
+        }
+
+        var anomalies: [Anomaly] = []
+        func anomaly(_ rule: Detection, block: BlockInterval? = nil, smart: Anomaly.SMARTTrigger? = nil,
+                     process: ProcessContribution? = nil) -> Anomaly {
+            let triggerStart = rule.periodStart ?? smart?.interval.start ?? block?.start ?? frame.intervalStart ?? frame.time
+            let triggerEnd = rule.periodEnd ?? smart?.interval.end ?? frame.time
+            let preceding = sampler.recent.filter { $0.time <= triggerStart && $0.time < triggerEnd }
+            let during = sampler.recent.filter {
+                guard let start = $0.intervalStart else { return false }
+                return start >= triggerStart && $0.time <= triggerEnd
+            }
+            return Anomaly(id: UUID(), machine: history.machine, reason: rule.rule, trigger: block, smartTrigger: smart,
+                           thresholdBytesPerSecond: rule.units == "bytes/second" ? rule.threshold : 0,
+                           preceding: preceding, triggering: frame, triggeringWindow: during,
+                           detection: rule, process: process,
+                           captureDisposition: automatic ? "See linked diagnostic result" : "Automatic diagnostics disabled",
+                           smartCheckpoints: lastMeasurements.values.sorted { $0.device < $1.device })
+        }
+        for block in frame.block {
+            for rule in detector.block(block, cadence: cadence) { anomalies.append(anomaly(rule, block: block)) }
+        }
+        let frameQualified = frame.sleepGap == false && (frame.elapsedSeconds ?? .infinity) <= Double(cadence) * 1.5
+        if let rule = detector.swap(pages: frame.swapOutPages, qualified: frameQualified) { anomalies.append(anomaly(rule)) }
+        for (process, rule) in detector.process(frame, cadence: cadence) {
+            anomalies.append(anomaly(rule, process: process))
+        }
+        let smartDue = start >= nextSMART
+        if smartDue || (pilot != nil && start >= nextNativePersistence) {
+            let samples = smartDue
+                ? measure(history, devices: devices, provider: provider, system: system, expectedInterval: Double(smartCadence))
+                : []
+            let smartOkay = samples.contains { $0.smart?.counters["data_units_written"] != nil }
+            if smartDue, let pilot {
+                pilot.health.smartFailures = smartOkay ? 0 : pilot.health.smartFailures + 1
+                pilot.health.smartIssue = smartOkay ? nil
+                    : String((samples.compactMap(\.issue).first ?? "SMART counters unavailable").prefix(512))
+            }
+            persistenceAttempted = true
+            do {
+                try history.append(samples, nativeWindow: NativeWindow(pending, cadence: cadence))
+                pending.removeAll(keepingCapacity: true)
+                if let pilot { pilot.health.persisted(native: frame.issue == nil, smart: smartOkay, now: pilot.now) }
+                for sample in samples {
+                    lastMeasurements[sample.device] = sample
+                    guard sample.smart?.counters["data_units_written"] != nil else { continue }
+                    guard let old = precedingSMART.updateValue(sample, forKey: sample.device),
+                          let interval = Interval(old, sample) else { continue }
+                    for rule in detector.smart(interval, device: sample.device) {
+                        anomalies.append(anomaly(rule, smart: .init(device: sample.device, interval: interval)))
+                    }
+                }
+            } catch { reportStorageError(error) }
+            if smartDue { nextSMART = start.advanced(by: .seconds(smartCadence)) }
+            nextNativePersistence = start.advanced(by: .seconds(60))
+        }
+        var capturedThisFrame = false
+        for detected in anomalies {
+            do {
+                try history.record(detected)
+                awaitingFollowup.append(detected.id)
+                if json { try emit(detected) }
+                else if !quiet { print("Recorded anomaly \(detected.id): \(detected.reason)") }
+                guard automatic else { continue }
+                if capturedThisFrame || cancellation.cancelled {
+                    try history.recordIncident(Incident(anomalyID: detected.id,
+                        disposition: cancellation.cancelled ? "Capture cancelled" : "Another rule from this frame already requested capture"))
+                } else {
+                    capturedThisFrame = true
+                    let result = try capture(history, state: state, policy: capturePolicy, anomaly: detected.id,
+                                             automatic: true, cancellation: cancellation)
+                    if json { try emit(result) }
+                    else if !quiet { describe(result) }
+                }
+            } catch { reportStorageError(error) }
+        }
+        if start >= nextPrune {
+            do { try history.pruneDiagnostics() } catch { reportStorageError(error) }
+            nextPrune = start.advanced(by: .seconds(3600))
+        }
+        if let pilot {
+            if let storageError { pilot.health.persistenceFailed(storageError) }
+            else if persistenceAttempted {
+                pilot.health.persistenceFailures = 0
+                pilot.health.persistenceIssue = nil
+            }
+            try pilot.checkStorage()
+            let crossedWarning = priorStorageWarning != (pilot.health.storageBytes >= pilot.policy.storageWarning)
+            if persistenceAttempted || storageError != nil || pilot.health.pausedReason != nil
+                || priorNativeFailures != pilot.health.nativeFailures || crossedWarning || woke {
+                try pilot.save()
+            }
+        }
+        let work = start.duration(to: clock.now).components
+        let milliseconds = Double(work.seconds) * 1000 + Double(work.attoseconds) / 1e15
+        peakMilliseconds = max(peakMilliseconds, milliseconds)
+        if milliseconds > 0 {
+            let CPUmilliseconds = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - CPU) / 1e6
+            peakCPUPercent = max(peakCPUPercent, CPUmilliseconds / milliseconds * 100)
+        }
+        nextNative = start.advanced(by: .seconds(cadence))
+        iterations += 1
+    }
+    try pilot?.finish()
+    return (iterations, peakMilliseconds, peakCPUPercent)
+}
