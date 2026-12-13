@@ -167,7 +167,10 @@ perl -MJSON::PP -0777 -ne '
 ' "$work/bridge"
 if [[ -n $reference ]]; then
     "$reference" report --json --state "$state" > "$work/old"
-    perl -MJSON::PP -0777 -ne 'die unless decode_json($_)->[0]{observedWriteBytes} eq "107520000"' "$work/old"
+    # References predating the partial-counter correction use the historical total.
+    expected=${REFERENCE_WRITE_BYTES:-107520000}
+    [[ $expected == 107520000 || $expected == 312320000 ]]
+    EXPECTED="$expected" perl -MJSON::PP -0777 -ne 'die unless decode_json($_)->[0]{observedWriteBytes} eq $ENV{EXPECTED}' "$work/old"
 fi
 "$bin" export --state "$state" > "$work/archive"
 "$bin" import "$work/archive" --state "$work/imported" >/dev/null
@@ -187,3 +190,35 @@ reject_queries
 if "$bin" --state "$state" --json > "$work/out" 2> "$work/error"; then exit 1; fi
 [[ ! -s $work/out && $(sqlite3 -readonly "$db" 'PRAGMA user_version;') == 4 ]]
 echo 'PASS: offline help, version, read-only overview, widths, error channels, data states and JSON contracts'
+
+# Exercise the real checkpoint writer with a stopped, isolated fixture only.
+pilot="$(cd "$work" && pwd -P)/checkpoint"
+"$bin" pilot-prepare --state "$pilot" >/dev/null
+checkpoint="$pilot/pilot-health.json"
+"$bin" pilot-reset --state "$pilot"
+[[ $(stat -f '%Lp' "$checkpoint") == 600 ]]
+find "$pilot" -print | LC_ALL=C sort > "$work/files"
+for _ in 1 2 3; do
+    # Existing schema, with a retained counter and a resettable failure.
+    perl -MJSON::PP -0777 -i -pe '
+        my $h = decode_json($_);
+        $h->{nativeFailures}=7;
+        $h->{persistenceFailures}=2;
+        $_=encode_json($h)' "$checkpoint"
+    cp "$checkpoint" "$work/prior"
+    chmod 500 "$pilot"
+    result=0
+    "$bin" pilot-reset --state "$pilot" > "$work/out" 2> "$work/error" || result=$?
+    chmod 700 "$pilot"
+    [[ $result == 1 && -s $work/error && ! -s $work/out ]]
+    cmp "$work/prior" "$checkpoint"
+    find "$pilot" -print | LC_ALL=C sort | cmp - "$work/files"
+    "$bin" pilot-reset --state "$pilot"
+    perl -MJSON::PP -0777 -ne '
+        my $h=decode_json($_);
+        die unless $h->{nativeFailures}==7 && defined $h->{persistenceFailures}
+            && $h->{persistenceFailures}==0' "$checkpoint"
+    [[ $(stat -f '%Lp' "$checkpoint") == 600 ]]
+    find "$pilot" -print | LC_ALL=C sort | cmp - "$work/files"
+done
+echo 'PASS: private checkpoint replacement, failed save, unchanged prior bytes and recovery'

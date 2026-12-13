@@ -57,7 +57,8 @@ struct PilotState {
     }
 
     func write(_ health: PilotHealth) throws {
-        try JSON.encoder().encode(health).write(to: healthURL, options: .atomic)
+        let payload = try JSON.encoder().encode(health)
+        try autoreleasepool { try payload.write(to: healthURL, options: .atomic) }
     }
 
     func watcherHoldsLock() throws -> Bool {
