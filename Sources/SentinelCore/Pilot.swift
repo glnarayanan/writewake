@@ -206,6 +206,12 @@ public struct PilotHealth: Codable {
     }
 
     public static func bytes(in directory: URL) throws -> UInt64 {
+        // The resident collector scans twice per tick. Drain Foundation's temporary
+        // directory entries here even when the caller has no event-loop pool.
+        try autoreleasepool { try inventoryBytes(in: directory) }
+    }
+
+    static func inventoryBytes(in directory: URL) throws -> UInt64 {
         var scanError: Error?
         guard let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [],
                     errorHandler: { _, error in scanError = error; return false }) else {

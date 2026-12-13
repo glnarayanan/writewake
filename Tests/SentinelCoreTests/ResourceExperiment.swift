@@ -1,0 +1,276 @@
+import CProcess
+import CSQLite
+import Darwin
+import Foundation
+import Testing
+@testable import SentinelCore
+
+// Run alone with --filter boundedResourceExperiment. No real devices or process lists.
+private struct Gauge {
+    let bytes: UInt64
+    let footprint: UInt64
+    let rss: UInt64
+    let heap: Int
+    let sql: Int64
+    let cpu: UInt64
+
+    init() throws {
+        var raw = sentinel_usage()
+        guard sentinel_usage_for_pid(getpid(), &raw) == 0 else { throw SentinelError("Self usage unavailable") }
+        bytes = raw.written_bytes
+        footprint = raw.footprint
+        rss = raw.resident
+        var stats = malloc_statistics_t()
+        malloc_zone_statistics(nil, &stats)
+        heap = stats.size_in_use
+        sql = sqlite3_memory_used()
+        cpu = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+    }
+}
+
+private func fixtureFrame(_ i: Int) -> NativeFrame {
+    let time = Date(timeIntervalSince1970: Double(1700000000 + i * 30))
+    var coverage = ProcessCoverage()
+    coverage.listed = 520
+    coverage.readable = 340
+    coverage.comparable = 320
+    coverage.deniedSystem = 120
+    coverage.deniedOtherUser = 60
+    var rows: [ProcessContribution] = []
+    for j in 1...16 {
+        rows.append(ProcessContribution(pid: Int32(300 + j), start: UInt64(100000000000 + j),
+            name: "Example Task \(j)", application: "Fixture App \(j % 4)", readBytes: UInt64(2048 * j),
+            writtenBytes: UInt64(4096 * j + i), residentBytes: 20000000, footprintBytes: 11000000,
+            bundleIdentifier: "org.example.test\(j % 4)", parentPID: 200, ownership: "current-user"))
+    }
+    let block = BlockInterval(device: "demo", start: time.addingTimeInterval(-30), end: time,
+        elapsedSeconds: 30, bytesRead: 100000, bytesWritten: 600000, readOperations: 30, writeOperations: 100, sleepGap: false)
+    return NativeFrame(time: time, intervalStart: block.start, coverage: coverage,
+        observedProcessWriteBytes: String(rows.reduce(UInt64(0)) { $0 + $1.writtenBytes }),
+        processes: rows, block: [block], bootIdentity: "fixture", elapsedSeconds: 30, sleepGap: false)
+}
+
+private func fixtureSMART(_ i: Int, at time: Date) -> StorageSample {
+    let smart = SMART(counters: ["data_units_written": String(i * 120), "data_units_read": String(i * 11),
+        "host_writes": String(i * 1000), "host_reads": String(i * 300), "power_on_hours": "55",
+        "temperature": "31", "percentage_used": "1", "available_spare": "100", "critical_warning": "0"],
+        passed: true, exitStatus: 0, warnings: [], model: "Fixture NVMe", capacity: 512000000000)
+    let system = SystemMetrics(pageSize: 16384, memoryBytes: 16000000000, swapTotal: 1000000000,
+        swapUsed: 650000000, swapFree: 350000000, vm: ["pageins": 30000, "swapouts": 2000],
+        powerSource: "AC", batteryPercent: 90, os: "fixture", architecture: "arm64")
+    return StorageSample(machine: "example", device: "demo", time: time, source: "live", boot: "fixture",
+        continuous: UInt64(i) * 30000000000, awake: UInt64(i) * 30000000000,
+        smart: smart, system: system, expectedInterval: 300)
+}
+
+private func runReplay(_ mode: String, pool: Bool) throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let db = try History(directory: dir)
+    let database = dir.appendingPathComponent("history.sqlite3")
+    let file = dir.appendingPathComponent("pilot-health.json")
+    let fm = FileManager.default
+    func size(_ path: String) throws -> Int { try fm.attributesOfItem(atPath: path)[.size] as! Int }
+    for name in ["watch.lock", ".pilot-state", "pilot-health.json"] {
+        try Data("fixture".utf8).write(to: dir.appendingPathComponent(name))
+    }
+    var health = PilotHealth()
+    health.start(.now(boot: "fixture"), policy: PilotPolicy())
+    let combined = mode == "all" || mode == "split" || mode == "everyPrune"
+    let native = combined || mode == "native" || mode == "smart"
+    let events = combined || mode == "event"
+    let total = ["compute","ring","codec","scans","beforeFix"].contains(mode) ? 1200 : 60
+    var ring = FrameHistory(seconds: 900)
+    var pending: [NativeFrame] = []
+    var detector = Detector(policy: try DetectionPolicy())
+    var follow: UUID?
+    var tx = 0, checkpoints = 0, bytes = 0, peakCount = 0, compact = 0
+    let before = try size(database.path)
+    func inventory(_ url: URL) throws -> UInt64 {
+        if mode == "beforeFix" { return try PilotHealth.inventoryBytes(in: url) }
+        return try PilotHealth.bytes(in: url)
+    }
+    let scans = combined || mode == "scans" || mode == "beforeFix"
+    let initialBytes = try PilotHealth.bytes(in: dir)
+    var marks: [Gauge] = []
+    marks.reserveCapacity(7)
+    marks.append(try Gauge())
+    for i in 1...total {
+        func tick() throws {
+            if scans { _ = try inventory(dir) }
+            let frame = fixtureFrame(i)
+            if mode != "compute" {
+                ring.append(frame, at: UInt64(i) * 30000000000)
+                peakCount = max(peakCount, ring.frames.count)
+            }
+            _ = detector.process(frame, cadence: 30)
+            _ = detector.block(frame.block[0], cadence: 30)
+            pending.append(frame)
+            if let id = follow {
+                try db.recordFollowups([id], frame: frame)
+                tx += 1
+                bytes += try JSON.encoder().encode(frame).count
+                follow = nil
+            }
+            if i.isMultiple(of: 2) {
+                guard let window = NativeWindow(pending) else { throw SentinelError("Missing window") }
+                pending.removeAll(keepingCapacity: true)
+                if mode == "codec" {
+                    let blob = try JSON.encoder().encode(window)
+                    bytes += blob.count
+                    let decoded = try JSON.decoder().decode(NativeWindow.self, from: blob)
+                    guard decoded.contributors.count == 16 else { throw SentinelError("Codec mismatch") }
+                }
+                let smartDue = i.isMultiple(of: 10) && mode != "native"
+                if native {
+                    let samples = smartDue ? [fixtureSMART(i, at: frame.time)] : []
+                    if mode == "split", smartDue {
+                        try db.append(samples)
+                        tx += 1
+                    }
+                    try db.append(mode == "split" ? [] : samples, nativeWindow: window)
+                    tx += 1
+                    bytes += try JSON.encoder().encode(window).count
+                    if let sample = samples.first { bytes += try JSON.encoder().encode(sample).count }
+                }
+                if combined || mode == "health" || mode == "duplicate" {
+                    let now = PilotClock.now(boot: "fixture")
+                    health.persisted(native: true, smart: smartDue, now: now)
+                    health.lastHeartbeat = now
+                    let data = try JSON.encoder().encode(health)
+                    try data.write(to: file, options: .atomic)
+                    bytes += data.count
+                    checkpoints += 1
+                    if mode == "duplicate" {
+                        try data.write(to: file, options: .atomic)
+                        bytes += data.count
+                        checkpoints += 1
+                    }
+                }
+            }
+            if events && i == 40 {
+                let event = Anomaly(id: UUID(), machine: "example", reason: "test", trigger: frame.block.first,
+                    thresholdBytesPerSecond: 1, preceding: Array(ring.frames.dropLast()), triggering: frame,
+                    triggeringWindow: [frame], captureDisposition: "disabled")
+                try db.record(event)
+                follow = event.id
+                tx += 1
+                bytes += try JSON.encoder().encode(event).count
+            }
+            if mode == "everyPrune" || (combined && i == 1) {
+                try db.pruneDiagnostics(now: frame.time)
+                tx += 1
+            }
+            if scans { health.storage(try inventory(dir), policy: PilotPolicy()) }
+        }
+        if pool { try autoreleasepool(invoking: tick) } else { try tick() }
+        if i.isMultiple(of: total / 6) { marks.append(try Gauge()) }
+    }
+    let first = marks[0], end = marks[6]
+    #expect(peakCount == (mode == "compute" ? 0 : 31))
+    if mode == "scans" || mode == "beforeFix" { #expect(health.storageBytes == initialBytes) }
+    if mode == "scans" {
+        // Regression guard on retained heap after warmup, excluding allocator high-water RSS.
+        #expect(end.heap - marks[1].heap < 8_000_000)
+    }
+    #expect(pending.isEmpty && follow == nil)
+    #expect(try db.integrity())
+    if native {
+        let windows = try db.windows(since: .distantPast)
+        #expect(windows.count == total / 2)
+        for window in windows {
+            let payload = try JSON.encoder().encode(window)
+            let packed = try (payload as NSData).compressed(using: .lzfse)
+            compact += packed.length
+            #expect(try packed.decompressed(using: .lzfse) as Data == payload)
+        }
+    }
+    if events {
+        let event = try #require(db.anomalies().first)
+        #expect(try db.followup(event.id) != nil)
+    }
+    let growth = try size(database.path) - before
+    #expect(!fm.fileExists(atPath: database.path + "-journal"))
+    print("REPLAY", mode, pool, total, tx, checkpoints, bytes, growth, end.bytes - first.bytes,
+          Double(end.cpu - first.cpu) / 1e6, compact)
+    print("MEM", mode, pool, marks.map(\.footprint), marks.map(\.rss), marks.map(\.heap), marks.map(\.sql))
+}
+
+// Disposable copy of the same v5 schema. Only this case writes non-JSON payloads.
+private func probeEncoding(compress: Bool) throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    _ = try History(directory: dir)
+    guard let canonical = realpath(dir.path, nil) else { throw SentinelError("Invalid fixture path") }
+    defer { free(canonical) }
+    let path = String(cString: canonical) + "/history.sqlite3"
+    var db: OpaquePointer?
+    guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK else {
+        throw SentinelError("Cannot open synthetic database")
+    }
+    defer { sqlite3_close(db) }
+    func sql(_ command: String) throws {
+        guard sqlite3_exec(db, command, nil, nil, nil) == SQLITE_OK else { throw SentinelError("Replay SQL failed") }
+    }
+    func size(_ name: String) throws -> Int {
+        try FileManager.default.attributesOfItem(atPath: name)[.size] as! Int
+    }
+    try sql("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")
+    let length = try size(path)
+    var payload = 0, journal = 0
+    let first = try Gauge()
+    for i in 1...30 {
+        try autoreleasepool {
+            let window = NativeWindow([fixtureFrame(i*2-1),fixtureFrame(i*2)])!
+            let data = try JSON.encoder().encode(window)
+            let blob = compress ? try (data as NSData).compressed(using: .lzfse) as Data : data
+            payload += blob.count
+            try sql("BEGIN IMMEDIATE")
+            var q: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "INSERT INTO native_windows(timestamp,payload) VALUES(?,?)", -1, &q, nil) == SQLITE_OK
+                else { throw SentinelError("Cannot prepare window") }
+            defer { sqlite3_finalize(q) }
+            try blob.withUnsafeBytes { bytes in
+                defer { sqlite3_clear_bindings(q) }
+                guard sqlite3_bind_double(q, 1, window.end.timeIntervalSince1970) == SQLITE_OK,
+                      sqlite3_bind_blob(q, 2, bytes.baseAddress, Int32(bytes.count), nil) == SQLITE_OK,
+                      sqlite3_step(q) == SQLITE_DONE else { throw SentinelError("Cannot write fixture") }
+            }
+            journal += try size(path + "-journal")
+            try sql("COMMIT")
+        }
+    }
+    let last = try Gauge()
+    var pages: Int32 = 0, high: Int32 = 0
+    guard sqlite3_db_status(db, SQLITE_DBSTATUS_CACHE_WRITE, &pages, &high, 0) == SQLITE_OK else {
+        throw SentinelError("Missing SQLite status")
+    }
+    print("PACK", compress, payload, try size(path) - length, journal, pages, last.bytes - first.bytes,
+          Double(last.cpu - first.cpu) / 1e6)
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["WRITEWAKE_RESOURCE_TEST"] == "1"))
+func boundedResourceExperiment() throws {
+    guard getuid() != 0 && getuid() == geteuid() else { throw SentinelError("Run as ordinary user") }
+    try probeEncoding(compress: false)
+    try probeEncoding(compress: true)
+    for mode in ["compute", "ring", "codec", "scans", "native", "smart", "health", "duplicate", "event", "split", "everyPrune", "all", "beforeFix"] {
+        for pool in (["ring","codec","scans","all"].contains(mode) ? [false, true] : [mode != "beforeFix"]) {
+            try autoreleasepool { try runReplay(mode, pool: pool) }
+        }
+    }
+}
+
+@Test func inventoryPoolPreservesAccountingAndThrows() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let fm = FileManager.default
+    try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? fm.removeItem(at: dir) }
+    try Data("example".utf8).write(to: dir.appendingPathComponent("checkpoint"))
+    let expected = try PilotHealth.inventoryBytes(in: dir)
+    #expect(expected >= 7)
+    for _ in 0..<32 { #expect(try PilotHealth.bytes(in: dir) == expected) }
+    #expect(throws: (any Error).self) {
+        try PilotHealth.bytes(in: dir.appendingPathComponent("missing"))
+    }
+}
