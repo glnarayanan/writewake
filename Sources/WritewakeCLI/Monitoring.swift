@@ -1,6 +1,6 @@
 import Darwin
 import Foundation
-import SentinelCore
+import WritewakeCore
 
 struct IncidentDetail: Encodable {
     let anomaly: Anomaly?
@@ -29,36 +29,15 @@ final class SignalScope {
     }
 }
 
-final class StateLock {
-    private let fd: Int32
-    init(directory: URL, name: String) throws {
-        let candidate = open(directory.appendingPathComponent(name).path, O_CREAT | O_RDONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard candidate >= 0 else { throw SentinelError("Could not open \(name)") }
-        var info = stat()
-        guard fstat(candidate, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-              info.st_uid == getuid(), info.st_nlink == 1, info.st_mode & 0o077 == 0 else {
-            close(candidate)
-            throw SentinelError("Unsafe state lock")
-        }
-        guard flock(candidate, LOCK_EX | LOCK_NB) == 0 else {
-            close(candidate)
-            throw SentinelError("Another operation holds \(name)")
-        }
-        fd = candidate
-    }
-
-    deinit { close(fd) }
-}
-
 func takeInt(_ args: inout Arguments, _ name: String, _ defaultValue: Int) throws -> Int {
     guard let value = try args.option(name) else { return defaultValue }
-    guard let result = Int(value) else { throw SentinelError("Invalid integer for " + name) }
+    guard let result = Int(value) else { throw WritewakeError("Invalid integer for " + name) }
     return result
 }
 
 func takeRate(_ args: inout Arguments, _ name: String, _ defaultValue: Double) throws -> Double {
     let value = try args.option(name) ?? String(defaultValue)
-    guard let rate = Double(value), rate > 0, rate.isFinite else { throw SentinelError("Invalid rate for " + name) }
+    guard let rate = Double(value), rate > 0, rate.isFinite else { throw WritewakeError("Invalid rate for " + name) }
     return rate / 3600 * 1e9
 }
 
@@ -183,7 +162,7 @@ func capture(_ history: History, state: URL, policy: CapturePolicy, anomaly: UUI
         do {
             let inventory = APFS.attaching(relationships, to: before.blockCounters)
             let disks = Set(inventory.filter(\.monitored).flatMap { [$0.bsdName] + $0.relatedMedia })
-            guard !disks.isEmpty else { throw SentinelError("No monitored disk selectors available") }
+            guard !disks.isEmpty else { throw WritewakeError("No monitored disk selectors available") }
             trace = try externalInput
                 ? TraceCapture.readStandardInput(duration: policy.duration, devices: disks, cancellation: cancellation)
                 : TraceCapture.run(duration: policy.duration, devices: disks, cancellation: cancellation)

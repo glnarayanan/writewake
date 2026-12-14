@@ -1,6 +1,6 @@
 import Darwin
 import Foundation
-import SentinelCore
+import WritewakeCore
 
 func monitoringSummary(_ state: URL) throws -> String {
     if FileManager.default.fileExists(atPath: state.appendingPathComponent(".pilot-state").path) {

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import SentinelCore
+@testable import WritewakeCore
 
 @Test func appleDiskFlagsDoNotChangeOperationAndPrivacy() {
     var trace = TraceAggregator(devices: ["disk42", "disk42s2"], redactProcess: true)

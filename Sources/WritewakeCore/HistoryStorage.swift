@@ -17,7 +17,7 @@ final class RollbackLease {
         try Self.counts.withLock { counts in
             let count = counts[path] ?? 0
             guard reading ? count >= 0 : count <= 0 else {
-                throw SentinelError("History busy. Finish the local rollback snapshot or write and retry.")
+                throw WritewakeError("History busy. Finish the local rollback snapshot or write and retry.")
             }
             counts[path] = count + change
         }
@@ -40,7 +40,7 @@ enum StorageMode {
         guard sqlite3_file_control(connection, "main", SQLITE_FCNTL_FILE_POINTER, &file) == SQLITE_OK,
               let file, let read = file.pointee.pMethods?.pointee.xRead,
               read(file, &versions, 2, 18) == SQLITE_OK, versions == [1,1] || versions == [2,2] else {
-            throw SentinelError("Cannot inspect the SQLite journal format. Verify the history backup.")
+            throw WritewakeError("Cannot inspect the SQLite journal format. Verify the history backup.")
         }
         return versions == [2,2]
     }
@@ -50,7 +50,7 @@ enum StorageMode {
         let threshold = min(1024, max(8, budget / 32 / pageSize))
         guard sqlite3_file_control(connection, "main", SQLITE_FCNTL_PERSIST_WAL, &persist) == SQLITE_OK,
               sqlite3_wal_autocheckpoint(connection, Int32(threshold)) == SQLITE_OK else {
-            throw SentinelError("Cannot configure persistent SQLite WAL files")
+            throw WritewakeError("Cannot configure persistent SQLite WAL files")
         }
     }
 
@@ -60,11 +60,11 @@ enum StorageMode {
         var info = stat()
         guard lstat(path + "-wal", &info) == 0, info.st_mode & S_IFMT == S_IFREG,
               info.st_uid == geteuid(), info.st_nlink == 1, info.st_mode & 0o077 == 0 else {
-            throw SentinelError("Missing or unsafe history WAL. Stop and inspect the state directory.")
+            throw WritewakeError("Missing or unsafe history WAL. Stop and inspect the state directory.")
         }
         guard info.st_size >= limit else { return }
         guard sqlite3_wal_checkpoint_v2(connection, "main", SQLITE_CHECKPOINT_TRUNCATE, nil, nil) == SQLITE_OK else {
-            throw SentinelError("Cannot recycle the history WAL. Finish long-running queries and check storage.")
+            throw WritewakeError("Cannot recycle the history WAL. Finish long-running queries and check storage.")
         }
     }
 }

@@ -3,7 +3,7 @@ import CSQLite
 import Darwin
 import Foundation
 import Testing
-@testable import SentinelCore
+@testable import WritewakeCore
 
 // Run alone with --filter boundedResourceExperiment. No real devices or process lists.
 private struct Gauge {
@@ -15,8 +15,8 @@ private struct Gauge {
     let cpu: UInt64
 
     init() throws {
-        var raw = sentinel_usage()
-        guard sentinel_usage_for_pid(getpid(), &raw) == 0 else { throw SentinelError("Self usage unavailable") }
+        var raw = writewake_usage()
+        guard writewake_usage_for_pid(getpid(), &raw) == 0 else { throw WritewakeError("Self usage unavailable") }
         bytes = raw.written_bytes
         footprint = raw.footprint
         rss = raw.resident
@@ -113,13 +113,13 @@ private func runReplay(_ mode: String, pool: Bool) throws {
                 follow = nil
             }
             if i.isMultiple(of: 2) {
-                guard let window = NativeWindow(pending) else { throw SentinelError("Missing window") }
+                guard let window = NativeWindow(pending) else { throw WritewakeError("Missing window") }
                 pending.removeAll(keepingCapacity: true)
                 if mode == "codec" {
                     let blob = try JSON.encoder().encode(window)
                     bytes += blob.count
                     let decoded = try JSON.decoder().decode(NativeWindow.self, from: blob)
-                    guard decoded.contributors.count == 16 else { throw SentinelError("Codec mismatch") }
+                    guard decoded.contributors.count == 16 else { throw WritewakeError("Codec mismatch") }
                 }
                 let smartDue = i.isMultiple(of: 10) && mode != "native"
                 if native {
@@ -201,16 +201,16 @@ private func probeEncoding(compress: Bool) throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
     _ = try History(directory: dir)
-    guard let canonical = realpath(dir.path, nil) else { throw SentinelError("Invalid fixture path") }
+    guard let canonical = realpath(dir.path, nil) else { throw WritewakeError("Invalid fixture path") }
     defer { free(canonical) }
     let path = String(cString: canonical) + "/history.sqlite3"
     var db: OpaquePointer?
     guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK else {
-        throw SentinelError("Cannot open synthetic database")
+        throw WritewakeError("Cannot open synthetic database")
     }
     defer { sqlite3_close(db) }
     func sql(_ command: String) throws {
-        guard sqlite3_exec(db, command, nil, nil, nil) == SQLITE_OK else { throw SentinelError("Replay SQL failed") }
+        guard sqlite3_exec(db, command, nil, nil, nil) == SQLITE_OK else { throw WritewakeError("Replay SQL failed") }
     }
     func size(_ name: String) throws -> Int {
         try FileManager.default.attributesOfItem(atPath: name)[.size] as! Int
@@ -228,13 +228,13 @@ private func probeEncoding(compress: Bool) throws {
             try sql("BEGIN IMMEDIATE")
             var q: OpaquePointer?
             guard sqlite3_prepare_v2(db, "INSERT INTO native_windows(timestamp,payload) VALUES(?,?)", -1, &q, nil) == SQLITE_OK
-                else { throw SentinelError("Cannot prepare window") }
+                else { throw WritewakeError("Cannot prepare window") }
             defer { sqlite3_finalize(q) }
             try blob.withUnsafeBytes { bytes in
                 defer { sqlite3_clear_bindings(q) }
                 guard sqlite3_bind_double(q, 1, window.end.timeIntervalSince1970) == SQLITE_OK,
                       sqlite3_bind_blob(q, 2, bytes.baseAddress, Int32(bytes.count), nil) == SQLITE_OK,
-                      sqlite3_step(q) == SQLITE_DONE else { throw SentinelError("Cannot write fixture") }
+                      sqlite3_step(q) == SQLITE_DONE else { throw WritewakeError("Cannot write fixture") }
             }
             journal += try size(path + "-journal")
             try sql("COMMIT")
@@ -243,7 +243,7 @@ private func probeEncoding(compress: Bool) throws {
     let last = try Gauge()
     var pages: Int32 = 0, high: Int32 = 0
     guard sqlite3_db_status(db, SQLITE_DBSTATUS_CACHE_WRITE, &pages, &high, 0) == SQLITE_OK else {
-        throw SentinelError("Missing SQLite status")
+        throw WritewakeError("Missing SQLite status")
     }
     print("PACK", compress, payload, try size(path) - length, journal, pages, last.bytes - first.bytes,
           Double(last.cpu - first.cpu) / 1e6)
@@ -251,7 +251,7 @@ private func probeEncoding(compress: Bool) throws {
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["WRITEWAKE_RESOURCE_TEST"] == "1"))
 func boundedResourceExperiment() throws {
-    guard getuid() != 0 && getuid() == geteuid() else { throw SentinelError("Run as ordinary user") }
+    guard getuid() != 0 && getuid() == geteuid() else { throw WritewakeError("Run as ordinary user") }
     try probeEncoding(compress: false)
     try probeEncoding(compress: true)
     for mode in ["compute", "ring", "codec", "scans", "native", "smart", "health", "duplicate", "event", "split", "everyPrune", "all", "beforeFix"] {
@@ -306,7 +306,7 @@ func boundedResourceExperiment() throws {
         try db.append([row(1)])
         var oversized = row(3)
         oversized.issue = String(repeating: "x", count: 260000)
-        #expect(throws: SentinelError.self) { try db.append([row(2), oversized]) }
+        #expect(throws: WritewakeError.self) { try db.append([row(2), oversized]) }
         #expect(try db.read().count == 1)
         #expect(try db.integrity())
         try db.append([row(4)])
@@ -332,7 +332,7 @@ func boundedResourceExperiment() throws {
         var db: OpaquePointer?
         defer { sqlite3_close(db) }
         guard sqlite3_open(url.path, &db) == SQLITE_OK,
-              sqlite3_exec(db, statement, nil, nil, nil) == SQLITE_OK else { throw SentinelError("Fixture SQL failed") }
+              sqlite3_exec(db, statement, nil, nil, nil) == SQLITE_OK else { throw WritewakeError("Fixture SQL failed") }
     }
     try sql("PRAGMA page_size=4096; PRAGMA user_version=0;")
     let machine = try History(directory: dir).machine
@@ -340,10 +340,10 @@ func boundedResourceExperiment() throws {
     try sql("DELETE FROM metadata WHERE key='salt'")
     let original = try Data(contentsOf: url)
     #expect(original[16] == 16 && original[17] == 0)
-    #expect(throws: SentinelError.self) { try History(directory: dir) }
+    #expect(throws: WritewakeError.self) { try History(directory: dir) }
     #expect(try Data(contentsOf: url) == original)
     try sql("PRAGMA user_version=0")
-    #expect(throws: SentinelError.self) { try History(directory: dir) }
+    #expect(throws: WritewakeError.self) { try History(directory: dir) }
 }
 
 @Test func compactSnapshotRoundTripAndRetention() throws {

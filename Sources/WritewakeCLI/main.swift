@@ -1,6 +1,6 @@
 import Darwin
 import Foundation
-import SentinelCore
+import WritewakeCore
 
 
 struct Arguments {
@@ -13,13 +13,13 @@ struct Arguments {
     mutating func option(_ name: String) throws -> String? {
         guard let index = values.firstIndex(of: name) else { return nil }
         guard index + 1 < values.count, !values[index + 1].hasPrefix("--") else {
-            throw SentinelError("Missing value for " + name)
+            throw WritewakeError("Missing value for " + name)
         }
         values.remove(at: index)
         return values.remove(at: index)
     }
     mutating func done() throws {
-        guard values.isEmpty else { throw SentinelError("Unexpected argument: " + values[0]) }
+        guard values.isEmpty else { throw WritewakeError("Unexpected argument: " + values[0]) }
     }
 }
 
@@ -31,16 +31,16 @@ func emit<T: Encodable>(_ value: T) throws {
 
 private func readBounded(_ path: String) throws -> Data {
     let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-    guard fd >= 0 else { throw SentinelError("Cannot open import file") }
+    guard fd >= 0 else { throw WritewakeError("Cannot open import file") }
     let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     defer { try? file.close() }
     var info = stat()
     let limit = 32_000_000
     guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= limit else {
-        throw SentinelError("Import requires a regular file up to 32 MB")
+        throw WritewakeError("Import requires a regular file up to 32 MB")
     }
     let data = try file.read(upToCount: limit + 1) ?? Data()
-    guard data.count <= limit else { throw SentinelError("Import exceeded 32 MB") }
+    guard data.count <= limit else { throw WritewakeError("Import exceeded 32 MB") }
     return data
 }
 
@@ -77,7 +77,7 @@ func collect(_ history: History, devices: [Device], provider: SmartctlProvider?,
                      expectedInterval: Double? = nil, system: SystemMetrics = NativeCollectors.system()) throws -> [StorageSample] {
     let measurements = measure(history, devices: devices, provider: provider, system: system, expectedInterval: expectedInterval)
     guard !measurements.isEmpty || nativeWindow != nil else {
-        throw SentinelError("No internal SSD with unambiguous hardware identity was discovered")
+        throw WritewakeError("No internal SSD with unambiguous hardware identity was discovered")
     }
     try history.append(measurements, nativeWindow: nativeWindow)
     return measurements
@@ -198,7 +198,7 @@ private func run() throws {
     if values.first == "help" {
         let json = values.contains("--json")
         values.removeAll { $0 == "--json" }
-        guard values.count <= 2 else { throw SentinelError("Use writewake help COMMAND") }
+        guard values.count <= 2 else { throw WritewakeError("Use writewake help COMMAND") }
         try Guide.show(values.dropFirst().first, json: json)
         return
     }
@@ -214,7 +214,7 @@ private func run() throws {
     if command == "version" || args.flag("--version") {
         let json = args.flag("--json")
         try args.done()
-        if json { try emit(["version": Terminal.version]) } else { print(URL(fileURLWithPath: CommandLine.arguments[0]).lastPathComponent == "ssd-sentinel" ? Terminal.version : "writewake " + Terminal.version) }
+        if json { try emit(["version": Terminal.version]) } else { print("writewake " + Terminal.version) }
         return
     }
     if ["setup", "uninstall"].contains(command) {
@@ -227,7 +227,7 @@ private func run() throws {
         let json = args.flag("--json")
         let path = try args.option("--state")
         try args.done()
-        guard path?.isEmpty != true else { throw SentinelError("Supply a directory after --state") }
+        guard path?.isEmpty != true else { throw WritewakeError("Supply a directory after --state") }
         try overview(path.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? defaultState(), json: json, healthOnly: command == "health")
         return
     }
@@ -236,7 +236,7 @@ private func run() throws {
         let details = args.flag("--details")
         try args.done()
         guard let seconds = UInt32(duration), (1...300).contains(seconds) else {
-            throw SentinelError("Expected a duration from 1 to 300 seconds")
+            throw WritewakeError("Expected a duration from 1 to 300 seconds")
         }
         let sampler = NativeSampler()
         _ = try sampler.sample(devices: [])
@@ -265,12 +265,12 @@ private func run() throws {
         var disks: Set<String> = []
         while let disk = try args.option("--disk") {
             guard disk.wholeMatch(of: /disk[0-9]+(?:s[0-9]+)*/) != nil else {
-                throw SentinelError("Expected a BSD disk name")
+                throw WritewakeError("Expected a BSD disk name")
             }
             disks.insert(disk)
         }
         try args.done()
-        guard !disks.isEmpty else { throw SentinelError("Supply at least one discovered disk with --disk") }
+        guard !disks.isEmpty else { throw WritewakeError("Supply at least one discovered disk with --disk") }
         var parser = TraceAggregator(devices: disks)
         var pending = [UInt8]()
         var oversized = false
@@ -299,14 +299,14 @@ private func run() throws {
     }
     let pilot = command == "watch" && args.flag("--pilot")
     let managed = command == "watch" && args.flag("--launchd")
-    guard !managed || pilot else { throw SentinelError("--launchd requires --pilot") }
+    guard !managed || pilot else { throw WritewakeError("--launchd requires --pilot") }
     let explicitProvider = command == "watch" ? try args.option("--smartctl") : nil
     let known = ["doctor", "devices", "sample", "status", "report", "import", "export", "watch", "anomalies", "processes", "incidents", "inspect", "capture", "pause", "resume", "prune", "backup"]
-    guard known.contains(command) else { throw SentinelError("Unknown command: " + command) }
+    guard known.contains(command) else { throw WritewakeError("Unknown command: " + command) }
     let stateOption = try args.option("--state")
-    guard stateOption?.isEmpty != true else { throw SentinelError("Supply a directory after --state") }
+    guard stateOption?.isEmpty != true else { throw WritewakeError("Supply a directory after --state") }
     if pilot && (stateOption == nil || explicitProvider == nil || args.values.contains("--auto-capture")) {
-        throw SentinelError("Pilot watch requires --state and --smartctl and disables automatic capture")
+        throw WritewakeError("Pilot watch requires --state and --smartctl and disables automatic capture")
     }
     let pilotState = try stateOption.flatMap { pilot ? try PilotState($0) : nil }
     let provider: SmartctlProvider?
@@ -319,14 +319,14 @@ private func run() throws {
         throw error
     }
     if let pilotState, try PilotHealth.bytes(in: pilotState.directory) >= PilotPolicy().storageStop {
-        throw SentinelError("Pilot storage stop threshold reached before opening history")
+        throw WritewakeError("Pilot storage stop threshold reached before opening history")
     }
-    let state = pilotState?.directory ?? stateOption.map { URL(fileURLWithPath: $0, isDirectory: true) }
+    let state = try pilotState?.directory ?? stateOption.map { URL(fileURLWithPath: $0, isDirectory: true) }
         ?? defaultState()
     let json = args.flag("--json")
     let device = ["report", "export", "import"].contains(command) ? try args.option("--device") : nil
     let budget = try takeInt(&args, "--budget-mb", 100)
-    guard (1...2000).contains(budget) else { throw SentinelError("Storage budget must be 1–2000 MB") }
+    guard (1...2000).contains(budget) else { throw WritewakeError("Storage budget must be 1–2000 MB") }
     if command == "doctor" || command == "devices" {
         try args.done()
         return try discover(state: state, doctor: command == "doctor", json: json)
@@ -362,11 +362,11 @@ private func run() throws {
         try args.done()
         guard [today, lifetime, days != nil].filter({ $0 }).count <= 1,
               command != "status" || (!today && !lifetime && days == nil) else {
-            throw SentinelError("Choose a single reporting window")
+            throw WritewakeError("Choose a single reporting window")
         }
         let since: Date?
         if let days {
-            guard let n = Int(days), (1...36500).contains(n) else { throw SentinelError("Invalid day count") }
+            guard let n = Int(days), (1...36500).contains(n) else { throw WritewakeError("Invalid day count") }
             since = Calendar.current.date(byAdding: .day, value: -n, to: Date())
         } else {
             since = today || command == "status" ? Calendar.current.startOfDay(for: Date()) : nil
@@ -393,23 +393,23 @@ private func run() throws {
             show(reports, status: command == "status")
         }
     case "import":
-        guard args.values.count == 1 else { throw SentinelError("Provide one import file") }
+        guard args.values.count == 1 else { throw WritewakeError("Provide one import file") }
         let data = try readBounded(args.values[0])
         let history: History
         let rows: [StorageSample]
         if let archive = try? JSON.decoder().decode(HistoryExport.self, from: data) {
-            guard archive.version == 1, device == nil else { throw SentinelError("Unsupported export version or device override") }
+            guard archive.version == 1, device == nil else { throw WritewakeError("Unsupported export version or device override") }
             history = try openHistory()
             rows = archive.measurements.map { row in
                 guard row.source == "live" else { return row }
                 var imported = row
-                imported.source = "sentinel-export"
+                imported.source = "writewake-export"
                 return imported
             }
         } else {
             let smart = try SMART.parse(data)
             guard let date = smart.timestamp, !smart.counters.isEmpty, let device, !device.isEmpty else {
-                throw SentinelError("SMART import needs timestamped NVMe counters and an explicit --device identity")
+                throw WritewakeError("SMART import needs timestamped NVMe counters and an explicit --device identity")
             }
             history = try openHistory()
             rows = [StorageSample(machine: history.machine, device: device, time: date, source: "smartctl-json", smart: smart)]
@@ -420,7 +420,7 @@ private func run() throws {
     case "export":
         let format = try args.option("--format") ?? "json"
         try args.done()
-        guard ["json", "csv"].contains(format) else { throw SentinelError("Expected json or csv") }
+        guard ["json", "csv"].contains(format) else { throw WritewakeError("Expected json or csv") }
         let rows = try openHistory().read(device: device)
         if format == "json" { try emit(HistoryExport(rows)) }
         else {
@@ -444,7 +444,7 @@ private func run() throws {
         if days != nil || group != nil {
             guard let n = Int(days ?? "1"), (1...30).contains(n),
                   let grouping = ProcessReport.Grouping(rawValue: group ?? "process") else {
-                throw SentinelError("Expected 1–30 days and a supported grouping")
+                throw WritewakeError("Expected 1–30 days and a supported grouping")
             }
             let windows = try history.windows(since: Date().addingTimeInterval(-Double(n) * 86400), limit: 10080)
             let result = ProcessReport(windows: windows, grouping: grouping)
@@ -479,13 +479,13 @@ private func run() throws {
         else { for row in rows { Terminal.line("\(Terminal.timestamp(row.time))  \(row.id)  \(row.disposition)") } }
     case "inspect":
         guard args.values.count == 1, let id = UUID(uuidString: args.values[0]) else {
-            throw SentinelError("Provide one incident or anomaly UUID")
+            throw WritewakeError("Provide one incident or anomaly UUID")
         }
         let history = try openHistory()
         let direct = try history.incidents(id: id).first
         let anomaly = try history.anomaly(direct?.anomalyID ?? id)
         let captures = try direct.map { [$0] } ?? history.incidents(anomaly: id)
-        guard anomaly != nil || !captures.isEmpty else { throw SentinelError("Incident or anomaly not found") }
+        guard anomaly != nil || !captures.isEmpty else { throw WritewakeError("Incident or anomaly not found") }
         let followup = try anomaly.flatMap { try history.followup($0.id) }
         if json { try emit(IncidentDetail(anomaly: anomaly, captures: captures, nextObservation: followup)) }
         else {
@@ -501,15 +501,15 @@ private func run() throws {
     case "backup":
         let compact = args.flag("--compact")
         let legacy = args.flag("--legacy")
-        guard !(compact && legacy) else { throw SentinelError("Choose either --legacy or --compact") }
-        guard args.values.count == 1 else { throw SentinelError("Provide one new backup file path") }
+        guard !(compact && legacy) else { throw WritewakeError("Choose either --legacy or --compact") }
+        guard args.values.count == 1 else { throw WritewakeError("Provide one new backup file path") }
         try openHistory().backup(to: URL(fileURLWithPath: args.values[0]),
                                  format: compact ? .compact : legacy ? .legacy : .original)
         if json { try emit(["status": "backup complete"]) } else { print("Backup complete") }
     case "prune":
         let days = try takeInt(&args, "--days", 30)
         try args.done()
-        guard (1...365).contains(days) else { throw SentinelError("Use --days 1 through 365") }
+        guard (1...365).contains(days) else { throw WritewakeError("Use --days 1 through 365") }
         try openHistory().pruneDiagnostics(retentionDays: days)
     case "capture":
         let duration = try takeInt(&args, "--duration", 60)
@@ -518,9 +518,9 @@ private func run() throws {
         let value = try args.option("--anomaly")
         try args.done()
         let anomaly = value.flatMap(UUID.init(uuidString:))
-        if value != nil, anomaly == nil { throw SentinelError("Invalid anomaly UUID") }
+        if value != nil, anomaly == nil { throw WritewakeError("Invalid anomaly UUID") }
         if let anomaly, try History(reading: state).anomaly(anomaly) == nil {
-            throw SentinelError("Unknown anomaly UUID")
+            throw WritewakeError("Unknown anomaly UUID")
         }
         let history = try openHistory()
         let signals = SignalScope()
@@ -556,7 +556,7 @@ private func run() throws {
         guard [15, 30, 60, 300].contains(cadence), (60...3600).contains(smartCadence),
               smartCadence % cadence == 0, (1...60).contains(historyMinutes), !(json && quiet),
               (0...604800).contains(runtime), minimum > 0, countString == nil || count.map({ $0 > 0 }) == true else {
-            throw SentinelError("Use --interval 15, 30, 60 or 300, a multiple of it for --smart-interval (60–3600), positive counts, and only one of --quiet or --json.")
+            throw WritewakeError("Use --interval 15, 30, 60 or 300, a multiple of it for --smart-interval (60–3600), positive counts, and only one of --quiet or --json.")
         }
         let detection = try DetectionPolicy(blockRate: blockRate, blockMinimumBytes: UInt64(minimum),
                                             sustainedRate: sustainedRate, sustainedCount: sustainedCount,
@@ -577,7 +577,7 @@ private func run() throws {
                       count: count, runtime: runtime, detection: detection, capturePolicy: capturePolicy, automatic: automatic,
                       cancellation: signals.cancellation, json: json, quiet: quiet,
                       providerOverride: provider, pilot: session)
-            if let reason = session?.health.pausedReason { throw SentinelError(reason) }
+            if let reason = session?.health.pausedReason { throw WritewakeError(reason) }
             return result
         }
         if metrics {
@@ -587,13 +587,13 @@ private func run() throws {
                                                       peakIterationCPUPercent: outcome.peakCPUPercent)
             FileHandle.standardError.write(try JSON.encoder().encode(resource) + Data([10]))
         }
-    default: throw SentinelError("Unsupported command")
+    default: throw WritewakeError("Unsupported command")
     }
 }
 
 
-private func defaultState() -> URL {
-    FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/SSD Sentinel")
+private func defaultState() throws -> URL {
+    try StateDirectory.resolve(support: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support"))
 }
 
 umask(0o077)

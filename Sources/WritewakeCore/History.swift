@@ -37,7 +37,7 @@ public final class History {
     private var walLimit = 0
 
     private func writeLease() throws -> RollbackLease? {
-        guard sqlite3_db_readonly(db, "main") == 0 else { throw SentinelError("Read-only history") }
+        guard sqlite3_db_readonly(db, "main") == 0 else { throw WritewakeError("Read-only history") }
         if !compact { return try RollbackLease(filename, reading: false) }
         if sqlite3_get_autocommit(db) != 0 {
             try Self.checkPrivate(filename + "-shm", isDirectory: false)
@@ -55,7 +55,7 @@ public final class History {
         for suffix in ["-journal", "-wal", "-shm"] {
             var info = stat()
             guard lstat(path + suffix, &info) != 0, errno == ENOENT else {
-                throw SentinelError("SQLite recovery files at destination. Preserve them and verify the database path.")
+                throw WritewakeError("SQLite recovery files at destination. Preserve them and verify the database path.")
             }
         }
     }
@@ -64,20 +64,20 @@ public final class History {
     // from an unsafe path, unreadable database or schema error with a new salt.
     public static func existing(in directory: URL) throws -> History? {
         guard geteuid() != 0, geteuid() == getuid() else {
-            throw SentinelError("Run discovery as the regular account that owns the history")
+            throw WritewakeError("Run discovery as the regular account that owns the history")
         }
         func exists(_ path: String) throws -> Bool {
             var info = stat()
             if lstat(path, &info) == 0 { return true }
             if errno == ENOENT { return false }
-            throw SentinelError("Cannot inspect history. Check --state and its permissions.")
+            throw WritewakeError("Cannot inspect history. Check --state and its permissions.")
         }
         guard try exists(directory.path) else { return nil }
         try checkPrivate(directory.path, isDirectory: true)
         let path = directory.appendingPathComponent("history.sqlite3").path
         if try exists(path) { return try History(reading: directory) }
         for suffix in ["-journal", "-wal", "-shm"] where try exists(path + suffix) {
-            throw SentinelError("History file missing beside SQLite recovery files. Verify --state and your backup.")
+            throw WritewakeError("History file missing beside SQLite recovery files. Verify --state and your backup.")
         }
         return nil
     }
@@ -85,15 +85,15 @@ public final class History {
     // Opening a query must never create state, change journaling or run migrations.
     public init(reading directory: URL) throws {
         guard geteuid() != 0, geteuid() == getuid() else {
-            throw SentinelError("Read history from the regular account that owns it")
+            throw WritewakeError("Read history from the regular account that owns it")
         }
         var attributes = stat()
         if lstat(directory.appendingPathComponent("history.sqlite3").path, &attributes) != 0 && errno == ENOENT {
-            throw SentinelError("No history found. Check --state or use writewake setup to start collecting.")
+            throw WritewakeError("No history found. Check --state or use writewake setup to start collecting.")
         }
         try Self.checkPrivate(directory.path, isDirectory: true)
         guard let resolved = realpath(directory.path, nil) else {
-            throw SentinelError("Cannot resolve history directory")
+            throw WritewakeError("Cannot resolve history directory")
         }
         defer { free(resolved) }
         let path = String(cString: resolved) + "/history.sqlite3"
@@ -106,7 +106,7 @@ public final class History {
         guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
               let connection = handle else {
             if let handle { sqlite3_close(handle) }
-            throw SentinelError("Cannot open history for reading")
+            throw WritewakeError("Cannot open history for reading")
         }
         do {
             sqlite3_busy_timeout(connection, 1500)
@@ -123,14 +123,14 @@ public final class History {
                 guard sqlite3_step(query) == SQLITE_ROW else { throw Self.error(connection) }
                 let version = sqlite3_column_int(query, 0)
                 guard version == 6 || (version == 5 && !wal) else {
-                    throw SentinelError("Reading requires schema 5 (rollback) or 6. Verify history format and backup.")
+                    throw WritewakeError("Reading requires schema 5 (rollback) or 6. Verify history format and backup.")
                 }
                 return version == 6
             }
             machine = try Self.readIdentity(connection, key: "machine")
             salt = try Self.readIdentity(connection, key: "salt")
             guard !machine.isEmpty, !salt.isEmpty else {
-                throw SentinelError("History identity is incomplete. Check your backup.")
+                throw WritewakeError("History identity is incomplete. Check your backup.")
             }
             db = connection
         } catch {
@@ -174,16 +174,16 @@ public final class History {
 
     public init(directory: URL, storageBudgetBytes: Int = 100_000_000, compactIfNew: Bool = false) throws {
         guard (512_000...2_000_000_000).contains(storageBudgetBytes) else {
-            throw SentinelError("Storage budget must be 512,000–2,000,000,000 bytes")
+            throw WritewakeError("Storage budget must be 512,000–2,000,000,000 bytes")
         }
         guard geteuid() != 0, geteuid() == getuid() else {
-            throw SentinelError("Use a regular user account for Writewake history")
+            throw WritewakeError("Use a regular user account for Writewake history")
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         try Self.checkPrivate(directory.path, isDirectory: true)
         guard let resolved = realpath(directory.path, nil) else {
-            throw SentinelError("Could not resolve history directory")
+            throw WritewakeError("Could not resolve history directory")
         }
         defer { free(resolved) }
         let filename = String(cString: resolved) + "/history.sqlite3"
@@ -198,7 +198,7 @@ public final class History {
         if fd >= 0 {
             close(fd)
         } else if errno != EEXIST {
-            throw SentinelError("Could not create history database")
+            throw WritewakeError("Could not create history database")
         }
         for path in [filename, filename + "-journal", filename + "-wal", filename + "-shm"] {
             try Self.checkPrivate(path, isDirectory: false, allowMissing: path != filename)
@@ -210,7 +210,7 @@ public final class History {
         guard rc == SQLITE_OK, let connection else {
             let detail = connection.map { String(cString: sqlite3_errmsg($0)) } ?? String(rc)
             if let connection { sqlite3_close(connection) }
-            throw SentinelError("Could not open SQLite history: " + detail)
+            throw WritewakeError("Could not open SQLite history: " + detail)
         }
         sqlite3_busy_timeout(connection, 5000)
         do {
@@ -227,7 +227,7 @@ public final class History {
             case 0:
                 try Self.statement(connection, "SELECT 1 FROM sqlite_master LIMIT 1") { query in
                     guard sqlite3_step(query) == SQLITE_DONE else {
-                        throw SentinelError("Unversioned database already contains objects. Verify --state.")
+                        throw WritewakeError("Unversioned database already contains objects. Verify --state.")
                     }
                 }
                 try Self.execute(connection, """
@@ -240,7 +240,7 @@ public final class History {
                     PRAGMA user_version=1;
                     """)
             case 1, 2, 3, 4, 5, 6: break
-            default: throw SentinelError("Unsupported history schema version \(version)")
+            default: throw WritewakeError("Unsupported history schema version \(version)")
             }
             if version < 2 {
                 try Self.execute(connection, """
@@ -287,7 +287,7 @@ public final class History {
                 salt = try Self.readIdentity(connection, key: "salt")
             }
             guard !machine.isEmpty, !salt.isEmpty else {
-                throw SentinelError("History identity is incomplete. Check your backup.")
+                throw WritewakeError("History identity is incomplete. Check your backup.")
             }
             compact = version == 6 || (version == 0 && compactIfNew)
             if version == 0 && compact { try Self.execute(connection, "PRAGMA user_version=6;") }
@@ -296,12 +296,12 @@ public final class History {
                 guard sqlite3_step(query) == SQLITE_ROW else { throw Self.error(connection) }
                 return sqlite3_column_int(query, 0)
             }
-            guard pageSize > 0 else { throw SentinelError("Invalid SQLite page size") }
+            guard pageSize > 0 else { throw WritewakeError("Invalid SQLite page size") }
             if compact {
                 walLimit = storageBudgetBytes * 6 / 100
                 try Self.statement(connection, "PRAGMA journal_mode=WAL") { query in
                     guard sqlite3_step(query) == SQLITE_ROW, Self.string(query) == "wal" else {
-                        throw SentinelError("Compact history requires a local filesystem supporting SQLite WAL")
+                        throw WritewakeError("Compact history requires a local filesystem supporting SQLite WAL")
                     }
                 }
                 try StorageMode.enableWAL(connection, pageSize: Int(pageSize), budget: storageBudgetBytes)
@@ -311,13 +311,13 @@ public final class History {
             }
             try Self.statement(connection, "PRAGMA synchronous") { query in
                 guard sqlite3_step(query) == SQLITE_ROW, sqlite3_column_int(query, 0) == 2 else {
-                    throw SentinelError("History requires SQLite FULL synchronization")
+                    throw WritewakeError("History requires SQLite FULL synchronization")
                 }
             }
             let pages = storageBudgetBytes * (compact ? 84 : 48) / 100 / Int(pageSize)
             try Self.statement(connection, "PRAGMA max_page_count=\(pages)") { query in
                 guard sqlite3_step(query) == SQLITE_ROW, sqlite3_column_int64(query, 0) <= pages else {
-                    throw SentinelError("History exceeds main database allowance. Review retention and storage budget.")
+                    throw WritewakeError("History exceeds main database allowance. Review retention and storage budget.")
                 }
             }
         } catch {
@@ -345,13 +345,13 @@ public final class History {
                 for measurement in measurements {
                     guard measurement.time.timeIntervalSince1970.isFinite,
                           !measurement.machine.isEmpty, !measurement.device.isEmpty,
-                          !measurement.source.isEmpty else { throw SentinelError("Incomplete history identity") }
+                          !measurement.source.isEmpty else { throw WritewakeError("Incomplete history identity") }
                     let payload = try JSON.encoder().encode(measurement)
                     if compact {
                         batchBytes += payload.count + measurement.machine.utf8.count
                             + measurement.device.utf8.count + measurement.source.utf8.count + 128
                         guard batchBytes <= walLimit / 2 else {
-                            throw SentinelError("Measurement batch exceeds WAL reserve. Split the import or review storage budget.")
+                            throw WritewakeError("Measurement batch exceeds WAL reserve. Split the import or review storage budget.")
                         }
                     }
                     try Self.bind(query, 1, measurement.machine)
@@ -366,7 +366,7 @@ public final class History {
                     guard status == SQLITE_OK, sqlite3_step(query) == SQLITE_DONE else { throw Self.error(db) }
                     if sqlite3_changes(db) == 0 {
                         guard try matchesExisting(measurement, payload: payload) else {
-                            throw SentinelError("Conflicting measurements share a timestamp and identity")
+                            throw WritewakeError("Conflicting measurements share a timestamp and identity")
                         }
                     } else {
                         inserted += 1
@@ -449,7 +449,7 @@ public final class History {
         guard sqlite3_bind_double(query, firstIndex, time.timeIntervalSince1970) == SQLITE_OK,
               status == SQLITE_OK, sqlite3_step(query) == SQLITE_DONE else {
             if let db = sqlite3_db_handle(query) { throw error(db) }
-            throw SentinelError("SQLite write failed")
+            throw WritewakeError("SQLite write failed")
         }
     }
 
@@ -634,7 +634,7 @@ public final class History {
     public func pruneDiagnostics(now: Date = Date(), retentionDays: Int = 30) throws {
         let lease = try writeLease()
         defer { withExtendedLifetime(lease) {} }
-        guard (1...365).contains(retentionDays) else { throw SentinelError("Invalid diagnostic retention") }
+        guard (1...365).contains(retentionDays) else { throw WritewakeError("Invalid diagnostic retention") }
         let cutoff = now.addingTimeInterval(-Double(retentionDays) * 86400)
         try Self.execute(db, "BEGIN IMMEDIATE;")
         do {
@@ -661,7 +661,7 @@ public final class History {
             switch sqlite3_step(query) {
             case SQLITE_ROW: rows.append(try decoder.decode(type, from: EvidenceCodec.unpack(blob(query))))
             case SQLITE_DONE: return rows
-            default: throw SentinelError("Could not read history rows")
+            default: throw WritewakeError("Could not read history rows")
             }
         }
     }
@@ -670,33 +670,33 @@ public final class History {
 
     public func backup(to url: URL, format: BackupFormat = .original) throws {
         let parent = url.deletingLastPathComponent()
-        guard let resolved = realpath(parent.path, nil) else { throw SentinelError("Backup directory is unavailable") }
+        guard let resolved = realpath(parent.path, nil) else { throw WritewakeError("Backup directory is unavailable") }
         defer { free(resolved) }
         let path = String(cString: resolved) + "/" + url.lastPathComponent
         var parentInfo = stat()
         guard stat(String(cString: resolved), &parentInfo) == 0,
               parentInfo.st_uid == geteuid(), parentInfo.st_mode & 0o022 == 0 else {
-            throw SentinelError("Choose a backup directory you own without group or public write access.")
+            throw WritewakeError("Choose a backup directory you own without group or public write access.")
         }
         try Self.requireUnusedSidecars(path)
         let scratch = String(cString: resolved) + "/.writewake-backup-" + UUID().uuidString
-        guard mkdir(scratch, 0o700) == 0 else { throw SentinelError("Cannot create private backup staging directory") }
+        guard mkdir(scratch, 0o700) == 0 else { throw WritewakeError("Cannot create private backup staging directory") }
         let temp = scratch + "/snapshot"
         defer {
             for suffix in ["", "-journal", "-wal", "-shm"] { unlink(temp + suffix) }
             rmdir(scratch)
         }
         let file = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard file >= 0 else { throw SentinelError("Cannot create backup file") }
+        guard file >= 0 else { throw WritewakeError("Cannot create backup file") }
         close(file)
         try copySnapshot(temp, format: format)
         // macOS may leave a scratch shm index after switching the copy to DELETE.
         // The snapshot is closed, verified and private. Never touch destination sidecars.
-        if unlink(temp + "-shm") != 0 && errno != ENOENT { throw SentinelError("Backup staging failed") }
+        if unlink(temp + "-shm") != 0 && errno != ENOENT { throw WritewakeError("Backup staging failed") }
         try Self.requireUnusedSidecars(temp)
         try Self.requireUnusedSidecars(path)
         guard renamex_np(temp, path, UInt32(RENAME_EXCL)) == 0 else {
-            throw SentinelError("Cannot publish backup. Choose a new destination file.")
+            throw WritewakeError("Cannot publish backup. Choose a new destination file.")
         }
     }
 
@@ -705,7 +705,7 @@ public final class History {
         defer { if let destination { sqlite3_close(destination) } }
         guard sqlite3_open_v2(temp, &destination, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
               let destination, let operation = sqlite3_backup_init(destination, "main", db, "main") else {
-            throw SentinelError("Could not start SQLite backup")
+            throw WritewakeError("Could not start SQLite backup")
         }
         let result = sqlite3_backup_step(operation, -1)
         let closeResult = sqlite3_backup_finish(operation)
@@ -713,7 +713,7 @@ public final class History {
         try Self.execute(destination, "PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE;")
         if format != .original {
             try Self.statement(destination, "SELECT 1 FROM sqlite_master WHERE type='trigger'") { query in
-                guard sqlite3_step(query) == SQLITE_DONE else { throw SentinelError("Unexpected history triggers") }
+                guard sqlite3_step(query) == SQLITE_DONE else { throw WritewakeError("Unexpected history triggers") }
             }
             try Self.execute(destination, "BEGIN IMMEDIATE;")
             for table in ["native_windows", "anomalies", "anomaly_followups"] {
@@ -723,14 +723,14 @@ public final class History {
         }
         guard try Self.readIdentity(destination, key: "machine") == machine,
               try Self.readIdentity(destination, key: "salt") == salt,
-              try !StorageMode.walHeader(destination) else { throw SentinelError("Unexpected backup identity or journal") }
+              try !StorageMode.walHeader(destination) else { throw WritewakeError("Unexpected backup identity or journal") }
         try Self.statement(destination, "PRAGMA integrity_check") { query in
             guard sqlite3_step(query) == SQLITE_ROW, Self.string(query) == "ok" else {
-                throw SentinelError("Backup failed integrity check")
+                throw WritewakeError("Backup failed integrity check")
             }
         }
         try Self.statement(destination, "PRAGMA foreign_key_check") { query in
-            guard sqlite3_step(query) == SQLITE_DONE else { throw SentinelError("Broken history references") }
+            guard sqlite3_step(query) == SQLITE_DONE else { throw WritewakeError("Broken history references") }
         }
     }
 
@@ -787,7 +787,7 @@ public final class History {
         try statement(db, "SELECT value FROM metadata WHERE key=?") { query in
             try bind(query, 1, key)
             guard sqlite3_step(query) == SQLITE_ROW else {
-                throw SentinelError("Cannot read history identity. Check database integrity and your backup.")
+                throw WritewakeError("Cannot read history identity. Check database integrity and your backup.")
             }
             return string(query)
         }
@@ -799,7 +799,7 @@ public final class History {
         let type = attributes.st_mode & S_IFMT
         guard type == (isDirectory ? S_IFDIR : S_IFREG), attributes.st_uid == geteuid(),
               attributes.st_mode & 0o077 == 0, isDirectory || attributes.st_nlink == 1 else {
-            throw SentinelError("History requires a private user-owned directory and regular, private database files")
+            throw WritewakeError("History requires a private user-owned directory and regular, private database files")
         }
     }
 
@@ -807,7 +807,7 @@ public final class History {
 
     private static func bind(_ query: OpaquePointer, _ index: Int32, _ value: String) throws {
         guard !value.utf8.contains(0), sqlite3_bind_text(query, index, value, -1, transient) == SQLITE_OK else {
-            throw SentinelError("Invalid database key")
+            throw WritewakeError("Invalid database key")
         }
     }
 
@@ -833,7 +833,7 @@ public final class History {
         guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw error(db) }
     }
 
-    private static func error(_ db: OpaquePointer) -> SentinelError {
-        SentinelError("SQLite: " + String(cString: sqlite3_errmsg(db)))
+    private static func error(_ db: OpaquePointer) -> WritewakeError {
+        WritewakeError("SQLite: " + String(cString: sqlite3_errmsg(db)))
     }
 }

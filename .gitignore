@@ -100,7 +100,7 @@ xcuserdata/
 # Keep local audits, state, traces and packaging inputs out of release trees.
 .ssd-observe.*/
 .ssd-pilot-upgrade.*/
-ssd-sentinel-*.????????/
+writewake-*.????????/
 /.private/
 /dist/
 *.sqlite3
