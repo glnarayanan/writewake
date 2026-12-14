@@ -10,6 +10,11 @@
 - Archive imports now tag checkpoints `writewake-export`. Rows imported earlier keep `sentinel-export`.
 - Renamed the Swift modules to `WritewakeCore` and `WritewakeCLI`.
 
+### Security
+
+- `export` now sets a regular file on standard output to mode 0600. Shell redirects otherwise follow the shell umask, often 0644.
+- SECURITY.md links straight to GitHub private vulnerability reporting and gives a fallback contact path.
+
 ### 0.1.0-alpha.5 · Local storage preview
 
 - Use compact SQLite history for a watcher starting with no database. Retain FULL synchronization and the sampling, health and retention schedules.
