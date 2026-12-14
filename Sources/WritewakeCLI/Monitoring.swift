@@ -398,8 +398,8 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
 }
 
 /// Device and inode of the file a path resolves to, following symlinks.
-func fileIdentity(_ path: String) -> [UInt64]? {
+func fileIdentity(_ path: String) -> [Int64]? {
     var info = stat()
     guard stat(path, &info) == 0 else { return nil }
-    return [UInt64(info.st_dev), UInt64(info.st_ino)]
+    return [Int64(info.st_dev), Int64(bitPattern: info.st_ino)]
 }
