@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 · First public release
+
+Apple silicon, macOS 15 or later. Ad-hoc signed, not notarized.
+
+- Install with Homebrew: `brew install glnarayanan/harbor/writewake`. The formula pulls in smartmontools.
+- Run the watcher in the background with `brew services start writewake`. It restarts only after a crash and uses the default history.
+- Or install only the CLI with the [install script](docs/install.md#install-script). It verifies the SHA-256 and code signature and installs into `~/.local/bin` without sudo. `--uninstall` removes it.
+- Upgrading or uninstalling keeps history in `~/Library/Application Support/Writewake`.
+- Known limit: continuous monitoring still exceeds the 5 MB/day write target. See the [README](README.md).
 
 ### Rename cleanup
 

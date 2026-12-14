@@ -10,11 +10,28 @@ Writewake is an early-stage, local macOS CLI for investigating SSD writes. It re
 
 **Developer preview.** Start with manual sampling. The local alpha.5 candidate reduces persistence overhead for new watcher histories, but continuous monitoring still exceeds the 5 MB/day write target in synthetic replay. The memory fixes need sustained field validation. Review [measurement limitations](docs/architecture.md) before choosing unattended monitoring.
 
+## Install
+
+On an Apple silicon Mac with macOS 15 or later:
+
+```sh
+brew install glnarayanan/harbor/writewake
+brew services start writewake   # optional background watcher
+```
+
+Or install only the CLI into `~/.local/bin`, without sudo:
+
+```sh
+curl -fsSL https://github.com/glnarayanan/writewake/releases/latest/download/install.sh | bash
+```
+
+See [install, upgrade and removal](docs/install.md). Builds are ad-hoc signed and not notarized. Uninstalling keeps your history. The experimental staged pilot is in [service.md](docs/service.md); run it or the Homebrew service, never both.
+
 ## Quick start
 
 Run `writewake` for the last day, `writewake health` for recorded SSD health and `writewake top` for observed writers. `writewake setup` and `writewake uninstall` explain the steps without performing them.
 
-Use Swift 6 and the Apple Command Line Tools. The build targets macOS 15 or later. Development has focused on Apple silicon and internal NVMe storage. The minimum OS target, Intel Macs and external storage need further validation.
+To build from source, use Swift 6 and the Apple Command Line Tools. The build targets macOS 15 or later. Development has focused on Apple silicon and internal NVMe storage. The minimum OS target, Intel Macs and external storage need further validation.
 
 ```sh
 swift build -c release
@@ -61,9 +78,5 @@ Manual live capture requires local sudo authorization. It launches only Apple's 
 - Watcher restarts can preserve device byte totals while interrupting observation. New watcher records mark these boundaries. Two legacy or manual samples alone cannot establish continuous observation.
 - NVMe units are 512,000 bytes. VM page counters are logical measurements. Health, percentage used and host writes do not establish a failure date.
 - The default total budget is 100 MB, with up to 84 MB for the compact main file or 48 MB for legacy histories. The watcher prunes diagnostic records in bounded batches. SMART rollups and automatic quota recovery remain pending. Treat exports, backups and incidents as private.
-
-## Installation and release status
-
-There is no published installer or Homebrew formula. The release executable runs directly from the build directory. For a CLI-only installation, copy it to a private directory on your PATH. Use a private directory and verify that you own the existing command before replacing it. Upgrading the CLI does not update a running agent. Back up existing history before any schema change. Remove only your copied executable to uninstall the standalone CLI. Keep private data separately. See [service installation, upgrade and removal](docs/service.md) for the staged pilot.
 
 Read the [architecture](docs/architecture.md), [security policy](SECURITY.md), [contributor guide](CONTRIBUTING.md) and [MIT license](LICENSE).

@@ -22,6 +22,7 @@ jobs:
           swift test
           swift build -c release
           for script in tools/*.sh; do bash -n "$script"; done
+          bash tools/test-install.sh
           bin="$(swift build -c release --show-bin-path)"
           bash tools/test-cli.sh "$bin/writewake"
       - name: Validate standalone ARM64 archive locally
