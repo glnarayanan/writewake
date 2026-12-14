@@ -1,5 +1,7 @@
 # Experimental user LaunchAgent
 
+Most users should run the Homebrew service instead. See [install.md](install.md). Never run both: stop one before starting the other.
+
 The optional agent runs as `com.writewake.monitor`. Keep only one watcher per state directory. The standalone CLI needs no service. Review [security and privacy](../SECURITY.md) before staging.
 
 These are proposed operator commands for review. Wait for explicit approval before any `launchctl bootstrap` or activation. Use a regular account. The pilot has an explicit state directory and SMART executable, 30-second native sampling, native window persistence about once per minute, five-minute SMART sampling, 30-day diagnostic retention and a 100 MB state budget. Automatic diagnostics are disabled. The agent uses the login user's authority and starts no privileged subprocess.

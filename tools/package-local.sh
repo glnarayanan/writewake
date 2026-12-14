@@ -4,8 +4,8 @@ set -euo pipefail
 umask 077
 export LC_ALL=C TZ=UTC COPYFILE_DISABLE=1
 unset ZIPOPT UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT
-[[ $# == 1 && $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ && $EUID != 0 && $UID == "$EUID" ]] ||
-    { echo "Usage as a regular user: bash tools/package-local.sh X.Y.Z-alpha.N" >&2; exit 2; }
+[[ $# == 1 && $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-alpha\.[0-9]+)?$ && $EUID != 0 && $UID == "$EUID" ]] ||
+    { echo "Usage as a regular user: bash tools/package-local.sh X.Y.Z[-alpha.N]" >&2; exit 2; }
 version=$1
 cd "$(dirname "$0")/.."
 root=$(pwd -P)

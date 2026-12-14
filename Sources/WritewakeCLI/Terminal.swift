@@ -145,9 +145,9 @@ enum Guide {
         if topic == "setup" || topic == "uninstall" {
             Terminal.heading("writewake  •  \(topic)")
             Terminal.line(topic == "setup"
-                ? "Build with Swift 6 and Apple Command Line Tools. Install smartmontools separately from a trusted source. Put smartctl on PATH, then run writewake doctor. Use writewake sample twice several minutes apart for your first interval. Run writewake watch for foreground monitoring."
-                : "Stop a foreground watch with Ctrl-C. For an installed pilot, verify the loaded target before using tools/uninstall-user-agent.sh with the approved stage. It preserves data and release pairs.")
-            Terminal.line("See docs/service.md for reviewed service procedures.")
+                ? "Install smartmontools and put smartctl on PATH. Homebrew installs it for you. Run writewake doctor, then writewake sample twice several minutes apart for your first interval. Run writewake watch in the foreground, or brew services start writewake for a background watcher."
+                : "Stop a foreground watch with Ctrl-C. Homebrew: brew services stop writewake, then brew uninstall writewake. Install script: rerun it with --uninstall. Neither removes history in ~/Library/Application Support/Writewake. For a staged pilot, use tools/uninstall-user-agent.sh with the approved stage.")
+            Terminal.line("See docs/install.md and docs/service.md.")
             Terminal.line("This command changes nothing.")
             return
         }

@@ -35,6 +35,7 @@
 !/docs/architecture.md
 !/docs/cli.md
 !/docs/service.md
+!/docs/install.md
 
 !/brand/
 /brand/*
@@ -54,6 +55,9 @@
 !/tools/test-first-run.sh
 !/tools/test-standalone.sh
 !/tools/package-local.sh
+!/tools/release.sh
+!/tools/install.sh
+!/tools/test-install.sh
 !/tools/pilot-launch-agent.sh
 !/tools/stage-launch-agent.sh
 !/tools/select-pilot-release.sh
