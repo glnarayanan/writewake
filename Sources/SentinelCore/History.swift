@@ -31,6 +31,25 @@ public final class History {
     private let db: OpaquePointer
     public let machine: String
     public let salt: String
+    public let compact: Bool
+    private let filename: String
+    private var snapshot: RollbackLease?
+    private var walLimit = 0
+
+    private func writeLease() throws -> RollbackLease? {
+        guard sqlite3_db_readonly(db, "main") == 0 else { throw SentinelError("Read-only history") }
+        if !compact { return try RollbackLease(filename, reading: false) }
+        if sqlite3_get_autocommit(db) != 0 {
+            try Self.checkPrivate(filename + "-shm", isDirectory: false)
+            try StorageMode.checkPressure(db, path: filename, limit: walLimit)
+        }
+        return nil
+    }
+
+    private func evidence<T: Encodable>(_ value: T) throws -> Data {
+        let raw = try JSON.encoder().encode(value)
+        return compact ? try EvidenceCodec.pack(raw) : raw
+    }
 
     private static func requireUnusedSidecars(_ path: String) throws {
         for suffix in ["-journal", "-wal", "-shm"] {
@@ -82,16 +101,7 @@ public final class History {
         for suffix in ["-journal", "-wal", "-shm"] {
             try Self.checkPrivate(path + suffix, isDirectory: false, allowMissing: true)
         }
-        // Supported histories use DELETE journals. Even a read-only WAL open can create sidecars.
-        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-        guard fd >= 0 else { throw SentinelError("Cannot read database header") }
-        var versions = [UInt8](repeating: 0, count: 2)
-        let count = pread(fd, &versions, 2, 18)
-        // A raw close after BEGIN can release the process's SQLite advisory locks.
-        close(fd)
-        guard count == 2, versions == [1, 1] else {
-            throw SentinelError("Expected a rollback-journal SQLite history. Use a consistent SQLite backup for WAL data.")
-        }
+        filename = path
         var handle: OpaquePointer?
         guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
               let connection = handle else {
@@ -100,11 +110,22 @@ public final class History {
         }
         do {
             sqlite3_busy_timeout(connection, 1500)
+            let wal = try StorageMode.walHeader(connection)
+            if wal {
+                // Require the writer's existing sidecars before SQLite enters WAL.
+                try Self.checkPrivate(path + "-wal", isDirectory: false)
+                try Self.checkPrivate(path + "-shm", isDirectory: false)
+            } else {
+                snapshot = try RollbackLease(path, reading: true)
+            }
             try Self.execute(connection, "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN;")
-            try Self.statement(connection, "PRAGMA user_version") { query in
-                guard sqlite3_step(query) == SQLITE_ROW, sqlite3_column_int(query, 0) == 5 else {
-                    throw SentinelError("Reading requires history schema 5. Check the database version and backup before upgrading.")
+            compact = try Self.statement(connection, "PRAGMA user_version") { query in
+                guard sqlite3_step(query) == SQLITE_ROW else { throw Self.error(connection) }
+                let version = sqlite3_column_int(query, 0)
+                guard version == 6 || (version == 5 && !wal) else {
+                    throw SentinelError("Reading requires schema 5 (rollback) or 6. Verify history format and backup.")
                 }
+                return version == 6
             }
             machine = try Self.readIdentity(connection, key: "machine")
             salt = try Self.readIdentity(connection, key: "salt")
@@ -151,7 +172,7 @@ public final class History {
         }
     }
 
-    public init(directory: URL, storageBudgetBytes: Int = 100_000_000) throws {
+    public init(directory: URL, storageBudgetBytes: Int = 100_000_000, compactIfNew: Bool = false) throws {
         guard (512_000...2_000_000_000).contains(storageBudgetBytes) else {
             throw SentinelError("Storage budget must be 512,000–2,000,000,000 bytes")
         }
@@ -166,6 +187,9 @@ public final class History {
         }
         defer { free(resolved) }
         let filename = String(cString: resolved) + "/history.sqlite3"
+        self.filename = filename
+        let lease = try RollbackLease(filename, reading: false)
+        defer { withExtendedLifetime(lease) {} }
         var existing = stat()
         if lstat(filename, &existing) != 0 && errno == ENOENT {
             try Self.requireUnusedSidecars(filename)
@@ -215,7 +239,7 @@ public final class History {
                     CREATE INDEX IF NOT EXISTS history_by_time ON measurements(timestamp);
                     PRAGMA user_version=1;
                     """)
-            case 1, 2, 3, 4, 5: break
+            case 1, 2, 3, 4, 5, 6: break
             default: throw SentinelError("Unsupported history schema version \(version)")
             }
             if version < 2 {
@@ -265,14 +289,37 @@ public final class History {
             guard !machine.isEmpty, !salt.isEmpty else {
                 throw SentinelError("History identity is incomplete. Check your backup.")
             }
-            try Self.execute(connection, "COMMIT;")
-            try Self.execute(connection, "PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE;")
+            compact = version == 6 || (version == 0 && compactIfNew)
+            if version == 0 && compact { try Self.execute(connection, "PRAGMA user_version=6;") }
+            try Self.execute(connection, "COMMIT; PRAGMA foreign_keys=ON;")
             let pageSize = try Self.statement(connection, "PRAGMA page_size") { query -> Int32 in
                 guard sqlite3_step(query) == SQLITE_ROW else { throw Self.error(connection) }
                 return sqlite3_column_int(query, 0)
             }
             guard pageSize > 0 else { throw SentinelError("Invalid SQLite page size") }
-            try Self.execute(connection, "PRAGMA max_page_count=\(storageBudgetBytes * 48 / 100 / Int(pageSize));")
+            if compact {
+                walLimit = storageBudgetBytes * 6 / 100
+                try Self.statement(connection, "PRAGMA journal_mode=WAL") { query in
+                    guard sqlite3_step(query) == SQLITE_ROW, Self.string(query) == "wal" else {
+                        throw SentinelError("Compact history requires a local filesystem supporting SQLite WAL")
+                    }
+                }
+                try StorageMode.enableWAL(connection, pageSize: Int(pageSize), budget: storageBudgetBytes)
+                try Self.execute(connection, "PRAGMA synchronous=FULL; PRAGMA journal_size_limit=\(walLimit / 2); SELECT count(*) FROM metadata;")
+            } else {
+                try Self.execute(connection, "PRAGMA journal_mode=DELETE;")
+            }
+            try Self.statement(connection, "PRAGMA synchronous") { query in
+                guard sqlite3_step(query) == SQLITE_ROW, sqlite3_column_int(query, 0) == 2 else {
+                    throw SentinelError("History requires SQLite FULL synchronization")
+                }
+            }
+            let pages = storageBudgetBytes * (compact ? 84 : 48) / 100 / Int(pageSize)
+            try Self.statement(connection, "PRAGMA max_page_count=\(pages)") { query in
+                guard sqlite3_step(query) == SQLITE_ROW, sqlite3_column_int64(query, 0) <= pages else {
+                    throw SentinelError("History exceeds main database allowance. Review retention and storage budget.")
+                }
+            }
         } catch {
             try? Self.execute(connection, "ROLLBACK;")
             sqlite3_close(connection)
@@ -285,9 +332,12 @@ public final class History {
 
     @discardableResult
     public func append(_ measurements: [StorageSample], nativeWindow: NativeWindow? = nil) throws -> Int {
+        let lease = try writeLease()
+        defer { withExtendedLifetime(lease) {} }
         try Self.execute(db, "BEGIN IMMEDIATE;")
         do {
             var inserted = 0
+            var batchBytes = 0
             try Self.statement(db, """
                 INSERT INTO measurements(machine,device,source,timestamp,payload) VALUES(?,?,?,?,?)
                 ON CONFLICT(machine,device,source,timestamp) DO NOTHING
@@ -297,6 +347,13 @@ public final class History {
                           !measurement.machine.isEmpty, !measurement.device.isEmpty,
                           !measurement.source.isEmpty else { throw SentinelError("Incomplete history identity") }
                     let payload = try JSON.encoder().encode(measurement)
+                    if compact {
+                        batchBytes += payload.count + measurement.machine.utf8.count
+                            + measurement.device.utf8.count + measurement.source.utf8.count + 128
+                        guard batchBytes <= walLimit / 2 else {
+                            throw SentinelError("Measurement batch exceeds WAL reserve. Split the import or review storage budget.")
+                        }
+                    }
                     try Self.bind(query, 1, measurement.machine)
                     try Self.bind(query, 2, measurement.device)
                     try Self.bind(query, 3, measurement.source)
@@ -320,7 +377,7 @@ public final class History {
             }
             if let nativeWindow {
                 try Self.statement(db, "INSERT INTO native_windows(timestamp,payload) VALUES(?,?)") { query in
-                    try Self.bindPayload(query, time: nativeWindow.end, bytes: JSON.encoder().encode(nativeWindow))
+                    try Self.bindPayload(query, time: nativeWindow.end, bytes: evidence(nativeWindow))
                 }
             }
             try Self.execute(db, "COMMIT;")
@@ -369,7 +426,7 @@ public final class History {
     public func latestNativeWindow() throws -> NativeWindow? {
         try Self.statement(db, "SELECT payload FROM native_windows ORDER BY id DESC LIMIT 1") { query in
             switch sqlite3_step(query) {
-            case SQLITE_ROW: return try JSON.decoder().decode(NativeWindow.self, from: Self.blob(query))
+            case SQLITE_ROW: return try JSON.decoder().decode(NativeWindow.self, from: EvidenceCodec.unpack(Self.blob(query)))
             case SQLITE_DONE: return nil
             default: throw Self.error(db)
             }
@@ -377,9 +434,11 @@ public final class History {
     }
 
     public func record(_ anomaly: Anomaly) throws {
+        let lease = try writeLease()
+        defer { withExtendedLifetime(lease) {} }
         try Self.statement(db, "INSERT INTO anomalies VALUES(?,?,?)") { query in
             try Self.bind(query, 1, anomaly.id.uuidString)
-            try Self.bindPayload(query, time: anomaly.end, bytes: JSON.encoder().encode(anomaly), firstIndex: 2)
+            try Self.bindPayload(query, time: anomaly.end, bytes: evidence(anomaly), firstIndex: 2)
         }
     }
 
@@ -399,7 +458,7 @@ public final class History {
             var rows: [Anomaly] = []
             while true {
                 switch sqlite3_step(query) {
-                case SQLITE_ROW: rows.append(try JSON.decoder().decode(Anomaly.self, from: Self.blob(query)))
+                case SQLITE_ROW: rows.append(try JSON.decoder().decode(Anomaly.self, from: EvidenceCodec.unpack(Self.blob(query))))
                 case SQLITE_DONE: return rows
                 default: throw Self.error(db)
                 }
@@ -411,7 +470,7 @@ public final class History {
         try Self.statement(db, "SELECT payload FROM anomalies WHERE id=?") { query in
             try Self.bind(query, 1, id.uuidString)
             switch sqlite3_step(query) {
-            case SQLITE_ROW: return try JSON.decoder().decode(Anomaly.self, from: Self.blob(query))
+            case SQLITE_ROW: return try JSON.decoder().decode(Anomaly.self, from: EvidenceCodec.unpack(Self.blob(query)))
             case SQLITE_DONE: return nil
             default: throw Self.error(db)
             }
@@ -427,7 +486,9 @@ public final class History {
     }
 
     public func recordFollowups(_ ids: [UUID], frame: NativeFrame) throws {
-        let payload = try JSON.encoder().encode(frame)
+        let lease = try writeLease()
+        defer { withExtendedLifetime(lease) {} }
+        let payload = try evidence(frame)
         try Self.execute(db, "BEGIN IMMEDIATE;")
         do {
             for id in ids {
@@ -489,6 +550,8 @@ public final class History {
     }
 
     public func recordIncident(_ incident: Incident) throws {
+        let lease = try writeLease()
+        defer { withExtendedLifetime(lease) {} }
         try Self.statement(db, """
             INSERT INTO incidents(id,anomaly,timestamp,payload) VALUES(?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET payload=excluded.payload
@@ -502,6 +565,8 @@ public final class History {
 
     public func beginCapture(_ incident: Incident, automatic: Bool, policy: CapturePolicy,
                              battery: Bool?) throws -> String? {
+        let lease = try writeLease()
+        defer { withExtendedLifetime(lease) {} }
         try Self.execute(db, "BEGIN IMMEDIATE;")
         do {
             let denied: String?
@@ -544,6 +609,8 @@ public final class History {
     }
 
     public func setDiagnosticsPaused(_ paused: Bool) throws {
+        let lease = try writeLease()
+        defer { withExtendedLifetime(lease) {} }
         try Self.statement(db, """
             INSERT INTO metadata VALUES('diagnostics_paused',?)
             ON CONFLICT(key) DO UPDATE SET value=excluded.value
@@ -565,6 +632,8 @@ public final class History {
 
     // Keep imported checkpoints and SMART samples independent of diagnostic retention.
     public func pruneDiagnostics(now: Date = Date(), retentionDays: Int = 30) throws {
+        let lease = try writeLease()
+        defer { withExtendedLifetime(lease) {} }
         guard (1...365).contains(retentionDays) else { throw SentinelError("Invalid diagnostic retention") }
         let cutoff = now.addingTimeInterval(-Double(retentionDays) * 86400)
         try Self.execute(db, "BEGIN IMMEDIATE;")
@@ -590,14 +659,16 @@ public final class History {
         var rows: [T] = []
         while true {
             switch sqlite3_step(query) {
-            case SQLITE_ROW: rows.append(try decoder.decode(type, from: blob(query)))
+            case SQLITE_ROW: rows.append(try decoder.decode(type, from: EvidenceCodec.unpack(blob(query))))
             case SQLITE_DONE: return rows
             default: throw SentinelError("Could not read history rows")
             }
         }
     }
 
-    public func backup(to url: URL) throws {
+    public enum BackupFormat { case original, compact, legacy }
+
+    public func backup(to url: URL, format: BackupFormat = .original) throws {
         let parent = url.deletingLastPathComponent()
         guard let resolved = realpath(parent.path, nil) else { throw SentinelError("Backup directory is unavailable") }
         defer { free(resolved) }
@@ -608,29 +679,93 @@ public final class History {
             throw SentinelError("Choose a backup directory you own without group or public write access.")
         }
         try Self.requireUnusedSidecars(path)
-        let file = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard file >= 0 else { throw SentinelError("Backup destination must be a new file") }
-        var original = stat()
-        let hasIdentity = fstat(file, &original) == 0
-        close(file)
-        var destination: OpaquePointer?
-        var finished = false
+        let scratch = String(cString: resolved) + "/.writewake-backup-" + UUID().uuidString
+        guard mkdir(scratch, 0o700) == 0 else { throw SentinelError("Cannot create private backup staging directory") }
+        let temp = scratch + "/snapshot"
         defer {
-            if let destination { sqlite3_close(destination) }
-            if !finished, hasIdentity {
-                var current = stat()
-                if lstat(path, &current) == 0, current.st_ino == original.st_ino,
-                   current.st_dev == original.st_dev { unlink(path) }
-            }
+            for suffix in ["", "-journal", "-wal", "-shm"] { unlink(temp + suffix) }
+            rmdir(scratch)
         }
-        guard sqlite3_open_v2(path, &destination, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
+        let file = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard file >= 0 else { throw SentinelError("Cannot create backup file") }
+        close(file)
+        try copySnapshot(temp, format: format)
+        // macOS may leave a scratch shm index after switching the copy to DELETE.
+        // The snapshot is closed, verified and private. Never touch destination sidecars.
+        if unlink(temp + "-shm") != 0 && errno != ENOENT { throw SentinelError("Backup staging failed") }
+        try Self.requireUnusedSidecars(temp)
+        try Self.requireUnusedSidecars(path)
+        guard renamex_np(temp, path, UInt32(RENAME_EXCL)) == 0 else {
+            throw SentinelError("Cannot publish backup. Choose a new destination file.")
+        }
+    }
+
+    private func copySnapshot(_ temp: String, format: BackupFormat) throws {
+        var destination: OpaquePointer?
+        defer { if let destination { sqlite3_close(destination) } }
+        guard sqlite3_open_v2(temp, &destination, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
               let destination, let operation = sqlite3_backup_init(destination, "main", db, "main") else {
             throw SentinelError("Could not start SQLite backup")
         }
         let result = sqlite3_backup_step(operation, -1)
         let closeResult = sqlite3_backup_finish(operation)
         guard result == SQLITE_DONE, closeResult == SQLITE_OK else { throw Self.error(destination) }
-        finished = true
+        try Self.execute(destination, "PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE;")
+        if format != .original {
+            try Self.statement(destination, "SELECT 1 FROM sqlite_master WHERE type='trigger'") { query in
+                guard sqlite3_step(query) == SQLITE_DONE else { throw SentinelError("Unexpected history triggers") }
+            }
+            try Self.execute(destination, "BEGIN IMMEDIATE;")
+            for table in ["native_windows", "anomalies", "anomaly_followups"] {
+                try Self.convertEvidence(destination, table: table, pack: format == .compact)
+            }
+            try Self.execute(destination, "PRAGMA user_version=\(format == .compact ? 6 : 5); COMMIT; PRAGMA page_size=1024; VACUUM;")
+        }
+        guard try Self.readIdentity(destination, key: "machine") == machine,
+              try Self.readIdentity(destination, key: "salt") == salt,
+              try !StorageMode.walHeader(destination) else { throw SentinelError("Unexpected backup identity or journal") }
+        try Self.statement(destination, "PRAGMA integrity_check") { query in
+            guard sqlite3_step(query) == SQLITE_ROW, Self.string(query) == "ok" else {
+                throw SentinelError("Backup failed integrity check")
+            }
+        }
+        try Self.statement(destination, "PRAGMA foreign_key_check") { query in
+            guard sqlite3_step(query) == SQLITE_DONE else { throw SentinelError("Broken history references") }
+        }
+    }
+
+    // Walk one row at a time. Reset the cursor before mutating its table.
+    private static func convertEvidence(_ db: OpaquePointer, table: String, pack: Bool) throws {
+        try statement(db, "SELECT rowid,payload FROM \(table) WHERE rowid>=? ORDER BY rowid LIMIT 1") { read in
+            try statement(db, "UPDATE \(table) SET payload=? WHERE rowid=?") { write in
+                var next = Int64.min
+                while true {
+                    guard sqlite3_bind_int64(read, 1, next) == SQLITE_OK else { throw error(db) }
+                    let result = sqlite3_step(read)
+                    if result == SQLITE_DONE { break }
+                    guard result == SQLITE_ROW else { throw error(db) }
+                    let id = sqlite3_column_int64(read, 0)
+                    let original = blob(read, index: 1)
+                    sqlite3_reset(read)
+                    let raw = try EvidenceCodec.unpack(original)
+                    switch table {
+                    case "native_windows": _ = try JSON.decoder().decode(NativeWindow.self, from: raw)
+                    case "anomalies": _ = try JSON.decoder().decode(Anomaly.self, from: raw)
+                    default: _ = try JSON.decoder().decode(NativeFrame.self, from: raw)
+                    }
+                    let bytes = pack ? try EvidenceCodec.pack(raw) : raw
+                    if bytes != original {
+                        guard try EvidenceCodec.unpack(bytes) == raw,
+                              bytes.withUnsafeBytes({ sqlite3_bind_blob(write, 1, $0.baseAddress, Int32($0.count), transient) }) == SQLITE_OK,
+                              sqlite3_bind_int64(write, 2, id) == SQLITE_OK,
+                              sqlite3_step(write) == SQLITE_DONE, sqlite3_changes(db) == 1 else { throw error(db) }
+                        sqlite3_reset(write)
+                    }
+                    if id == Int64.max { break }
+                    next = id + 1
+                }
+            }
+        }
     }
 
     public func integrity() throws -> Bool {

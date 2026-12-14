@@ -345,3 +345,50 @@ func boundedResourceExperiment() throws {
     try sql("PRAGMA user_version=0")
     #expect(throws: SentinelError.self) { try History(directory: dir) }
 }
+
+@Test func compactSnapshotRoundTripAndRetention() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    func snapshot(_ from: History, _ name: String, _ format: History.BackupFormat) throws -> URL {
+        let dir = root.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                                 attributes: [.posixPermissions: 0o700])
+        let file = dir.appendingPathComponent("history.sqlite3")
+        try from.backup(to: file, format: format)
+        #expect(!FileManager.default.fileExists(atPath: file.path + "-wal"))
+        #expect(try History(reading: dir).integrity())
+        return dir
+    }
+    let original = try History(directory: root)
+    let frame = fixtureFrame(10)
+    let window = try #require(NativeWindow([fixtureFrame(9), frame]))
+    try original.append([fixtureSMART(10, at: frame.time)], nativeWindow: window)
+    let event = Anomaly(id: UUID(), machine: "example", reason: "test", trigger: frame.block.first,
+        thresholdBytesPerSecond: 1, preceding: [fixtureFrame(9)], triggering: frame,
+        triggeringWindow: [frame], captureDisposition: "disabled")
+    try original.record(event)
+    try original.recordFollowups([event.id], frame: fixtureFrame(11))
+    try original.setDiagnosticsPaused(true)
+    let compact = try snapshot(original, "compact", .compact)
+    let writer = try History(directory: compact)
+    #expect(writer.compact)
+    try writer.append([fixtureSMART(20, at: fixtureFrame(20).time)])
+    let copy = try snapshot(writer, "copy", .original)
+    let legacy = try snapshot(writer, "legacy", .legacy)
+    for dir in [copy, legacy] {
+        let restored = try History(reading: dir)
+        #expect(restored.compact == (dir == copy))
+        #expect(restored.machine == original.machine && restored.salt == original.salt)
+        #expect(try restored.diagnosticsPaused())
+        #expect(try restored.read().count == 2)
+        #expect(try JSON.encoder().encode(restored.windows(since: .distantPast)) == JSON.encoder().encode(original.windows(since: .distantPast)))
+        #expect(try JSON.encoder().encode(restored.anomalies()) == JSON.encoder().encode(original.anomalies()))
+        #expect(try JSON.encoder().encode(restored.followup(event.id)) == JSON.encoder().encode(original.followup(event.id)))
+    }
+    try writer.pruneDiagnostics(now: frame.time.addingTimeInterval(40 * 86400))
+    #expect(try writer.anomalies().isEmpty)
+    #expect(try writer.followup(event.id) == nil)
+    #expect(try writer.read().count == 2)
+    #expect(try original.read().count == 1)
+    #expect(try original.anomalies().count == 1)
+}
