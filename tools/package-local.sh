@@ -75,7 +75,7 @@ Run ./writewake --help or install the executable in a fresh private directory:
     writewake --version
     writewake setup
 
-Install trusted smartmontools separately and put smartctl on PATH. Check with writewake doctor. See writewake history --help for reporting. Use --state with a private test directory. The default history is in ~/Library/Application Support/Writewake. Keep exports private. Process I/O cannot identify physical writes.
+Install trusted smartmontools separately and put smartctl on PATH. Check with writewake doctor. See writewake history --help for reporting. Use --state with a private test directory. The default history is in ~/Library/Application Support/writewake. Keep exports private. Process I/O cannot identify physical writes.
 
 No service is included. Never launch a second watcher on existing state. Keep a verified prior binary and history backup. Replace only a verified standalone executable by same-directory rename. Roll back only with compatible data. To uninstall, verify the installed path and remove just the private executable. Preserve history.
 DOC

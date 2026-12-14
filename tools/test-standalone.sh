@@ -28,7 +28,7 @@ work=$(mktemp -d "$root/.build/standalone.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 home="$work/Fixture Home"
 bin="$home/Private Tools"
-state="$home/Library/Application Support/Writewake"
+state="$home/Library/Application Support/writewake"
 db="$state/history.sqlite3"
 target="$bin/writewake"
 mkdir -p "$bin" "$work/temp"
@@ -66,7 +66,7 @@ check_data() {
     [[ $(sqlite3 -bail -readonly "$db" 'PRAGMA quick_check;') == ok ]]
     [[ $(sqlite3 -bail -readonly "$db" "SELECT value FROM metadata WHERE key='diagnostics_paused'") == 1 ]]
     [[ $(ls -A "$state") == history.sqlite3 ]]
-    [[ ! -e "$home/Library/LaunchAgents" && ! -e "$home/Library/Application Support/Writewake Pilot" ]]
+    [[ ! -e "$home/Library/LaunchAgents" && ! -e "$home/Library/Application Support/writewake Pilot" ]]
     cmp "$work/unrelated" "$bin/unrelated"
 }
 check_queries() {

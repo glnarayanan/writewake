@@ -14,8 +14,8 @@ Build from the reviewed repository and specify an approved absolute smartctl pat
 swift build -c release
 writewake="$(swift build -c release --show-bin-path)/writewake"
 base="$HOME/Library/Application Support"
-stage="$base/Writewake Pilot Service"
-state="$base/Writewake Pilot"
+stage="$base/writewake Pilot Service"
+state="$base/writewake Pilot"
 printf 'Approved absolute smartctl executable path: '
 IFS= read -r smartctl
 tools/stage-launch-agent.sh "$writewake" "$smartctl" "$state" "$stage"
@@ -38,7 +38,7 @@ Group-writable executable paths or ancestors can fail trust checks. If necessary
 ```sh
 # Proposed only. Prepare a copy after approving its source package.
 source_smartctl="$(command -v smartctl)"
-provider_dir="$(mktemp -d "$HOME/Library/Application Support/Writewake SMART.XXXXXXXX")"
+provider_dir="$(mktemp -d "$HOME/Library/Application Support/writewake SMART.XXXXXXXX")"
 /usr/bin/install -m 700 "$source_smartctl" "$provider_dir/smartctl"
 /usr/bin/codesign --verify "$provider_dir/smartctl"
 /usr/bin/otool -L "$provider_dir/smartctl"

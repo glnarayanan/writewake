@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased · Lowercase history folder
+
+- Default history is now `~/Library/Application Support/writewake`. The first run renames an existing `Writewake` folder, unless a watcher still holds it. Until then, case-insensitive volumes (the macOS default) keep using the old folder.
+
+Upgrade with `brew upgrade writewake` then `brew services restart writewake`, or rerun the install script and restart any watcher.
+
 ## 0.1.1 · Lower watcher writes
 
 - The watcher commits native windows and SMART polls every 15 minutes, after a wake and at exit, instead of every minute. Replay projects its own writes fell from about 97 MB/day to about 3 MB/day, under the 5 MB/day target. A seven-day field run is still pending. A crash can lose up to 15 minutes of uncommitted samples.

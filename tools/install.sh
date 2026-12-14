@@ -71,7 +71,7 @@ uninstall() {
     [[ -f $target && ! -L $target && -O $target ]] || { echo "writewake install: $target was not installed by this script. Left in place." >&2; exit 1; }
     [[ $("$target" --version 2>/dev/null) == "writewake "* ]] || { echo "writewake install: $target is not writewake. Left in place." >&2; exit 1; }
     rm -f "$target"
-    echo "Removed $target. History in ~/Library/Application Support/Writewake was kept."
+    echo "Removed $target. History in ~/Library/Application Support/writewake was kept."
 }
 
 main "$@"

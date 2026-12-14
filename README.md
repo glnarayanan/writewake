@@ -59,7 +59,7 @@ For a new local history, run these from the same shell. The first sample provide
 "$bin" history --days 7 --json
 ```
 
-The default SQLite state is in `~/Library/Application Support/Writewake`. Use `--state DIRECTORY` for isolated runs. JSON stores dates as UTC milliseconds since the Unix epoch and large SMART counters as decimal strings. CSV exports a subset of the raw measurement fields. JSON exports measurement history, including source and opaque machine and device identities. Imports preserve checkpoints separately from live observations. SMART JSON import uses the supplied timestamp and requires an explicit device association. The archive and JSON import reader limits input to 32 MB.
+The default SQLite state is in `~/Library/Application Support/writewake`. Use `--state DIRECTORY` for isolated runs. JSON stores dates as UTC milliseconds since the Unix epoch and large SMART counters as decimal strings. CSV exports a subset of the raw measurement fields. JSON exports measurement history, including source and opaque machine and device identities. Imports preserve checkpoints separately from live observations. SMART JSON import uses the supplied timestamp and requires an explicit device association. The archive and JSON import reader limits input to 32 MB.
 
 The watcher samples native process, block and VM counters every 30 seconds by default, and SMART every five minutes. It supports 15, 30, 60 and 300-second native cadences and configurable SMART sampling. Provisional thresholds for block bursts and sustained activity are separate from SMART write-rate thresholds. The configurable ring keeps approximately fifteen minutes of preceding evidence by default, and the watcher stores compact historical summaries.
 
