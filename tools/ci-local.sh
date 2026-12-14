@@ -29,9 +29,12 @@ swift build -c release
 bin="$(swift build -c release --show-bin-path)"
 
 step 'Shell syntax'
-for script in tools/*.sh; do bash -n "$script"; done
+# Tracked scripts only: local untracked helpers in tools/ are not part of the gate.
+scripts=()
+while IFS= read -r script; do scripts+=("${script#tools/}"); done < <(git ls-files 'tools/*.sh')
+for script in "${scripts[@]}"; do bash -n "tools/$script"; done
 bash tools/test-install.sh
-if command -v shellcheck > /dev/null; then (cd tools && shellcheck -x -s bash -S warning ./*.sh); else skipped+=('ShellCheck (not installed)'); fi
+if command -v shellcheck > /dev/null; then (cd tools && shellcheck -x -s bash -S warning "${scripts[@]}"); else skipped+=('ShellCheck (not installed)'); fi
 
 step 'CLI integration'
 bash tools/test-cli.sh "$bin/writewake"
