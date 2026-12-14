@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.1 · Lower watcher writes
+
+- The watcher commits native windows and SMART polls every 15 minutes, after a wake and at exit, instead of every minute. Replay projects its own writes fell from about 97 MB/day to about 3 MB/day, under the 5 MB/day target. A seven-day field run is still pending. A crash can lose up to 15 minutes of uncommitted samples.
+- Pilot native and SMART freshness limits are now 1,800 seconds.
+- Pruning rolls live SMART samples past retention up to the first and last sample of each UTC hour, where intervals are clean. Hour-aligned totals stay exact.
+- When the main file reaches 75% of its allowance, pruning uses one-day retention until usage falls.
+- `boundedResourceExperiment` now fails when a replayed watcher would write 5 MB/day or more.
+- When the watcher cannot lock its history, the error now names the lock failure.
+- Split a lock test that could fail on a busy Mac.
+
+Upgrade with `brew upgrade writewake` then `brew services restart writewake`, or rerun the install script.
+
 ## 0.1.0 · First public release
 
 Apple silicon, macOS 15 or later. Ad-hoc signed, not notarized.
@@ -17,14 +29,6 @@ Apple silicon, macOS 15 or later. Ad-hoc signed, not notarized.
 - Renamed the pilot service to `com.writewake.monitor`, its staged executable to `writewake` and its state marker to `writewake-pilot-v1`. Stop an old pilot with `launchctl bootout gui/$(id -u)/org.ssd-sentinel.monitor`, then stage a fresh pilot state.
 - Archive imports now tag checkpoints `writewake-export`. Rows imported earlier keep `sentinel-export`.
 - Renamed the Swift modules to `WritewakeCore` and `WritewakeCLI`.
-
-### Write budget
-
-- The watcher commits native windows and SMART polls every 15 minutes, after a wake and at exit, instead of every minute. Replay projects its own writes fell from about 97 MB/day to about 3 MB/day. A crash can lose up to 15 minutes of uncommitted samples.
-- Pilot native and SMART freshness limits are now 1,800 seconds.
-- Pruning rolls live SMART samples past retention up to the first and last sample of each UTC hour, where intervals are clean. Hour-aligned totals stay exact.
-- When the main file reaches 75% of its allowance, pruning uses one-day retention until usage falls.
-- `boundedResourceExperiment` now fails when a replayed watcher would write 5 MB/day or more.
 
 ### Security
 

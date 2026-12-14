@@ -50,10 +50,10 @@ The script does not install smartmontools or a background service. Install smart
 
 ## Release (maintainers)
 
-From a clean `main` that matches `origin/main`, on Apple silicon, with `gh` signed in and a `## X.Y.Z` section in the changelog:
+On Apple silicon, from a clean `main`, with `gh` signed in and a `## X.Y.Z` section in the changelog:
 
 ```sh
 bash tools/release.sh 0.1.0
 ```
 
-It builds with `tools/package-local.sh`, verifies the archive, runs `tools/test-cli.sh` on the extracted binary, asks you to type the version, then pushes tag `vX.Y.Z` and uploads the ZIP, `SHA256SUMS` and `install.sh`. It prints the formula `url` and `sha256`. Update `Formula/writewake.rb` in the `glnarayanan/homebrew-harbor` tap with them.
+It fast-forwards `main` from GitHub, builds with `tools/package-local.sh`, verifies the archive, runs `tools/test-cli.sh` on the extracted binary and asks you to type the version. Then it pushes tag `vX.Y.Z`, uploads the ZIP, `SHA256SUMS` and `install.sh`, and commits the new `url` and `sha256` to `Formula/writewake.rb` in `glnarayanan/homebrew-harbor`. If that last step fails, it prints both values for a manual edit.
