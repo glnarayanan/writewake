@@ -28,7 +28,7 @@ main() {
     local version=${WRITEWAKE_VERSION:-}
     if [[ -z $version ]]; then
         local url
-        url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") ||
+        url=$(curl -fsSLI --proto '=https' --proto-redir '=https' -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") ||
             die "could not reach GitHub."
         version=${url##*/tag/v}
     fi
@@ -39,8 +39,8 @@ main() {
     work=$(mktemp -d)  # global, so the EXIT trap still sees it after main returns
     trap 'rm -rf "$work"' EXIT
     echo "Downloading Writewake $version"
-    curl -fsSL --proto '=https' -o "$work/$archive" "$base/$archive" || die "download failed."
-    curl -fsSL --proto '=https' -o "$work/SHA256SUMS" "$base/SHA256SUMS" || die "checksum download failed."
+    curl -fsSL --proto '=https' --proto-redir '=https' -o "$work/$archive" "$base/$archive" || die "download failed."
+    curl -fsSL --proto '=https' --proto-redir '=https' -o "$work/SHA256SUMS" "$base/SHA256SUMS" || die "checksum download failed."
     grep -Eq "^[0-9a-f]{64}  $archive\$" "$work/SHA256SUMS" || die "SHA256SUMS does not list $archive."
     (cd "$work" && shasum -a 256 -c SHA256SUMS >/dev/null) || die "SHA-256 mismatch. Nothing installed."
 
@@ -51,6 +51,8 @@ main() {
     [[ $("$work/x/writewake" --version) == "writewake $version" ]] || die "version check failed."
 
     mkdir -p "$dir"
+    [[ -O $dir && -z $(find "$dir" -maxdepth 0 \( -perm -020 -o -perm -002 \)) ]] ||
+        die "$dir must belong to you and not be writable by others."
     [[ ! -L $target ]] || die "$target is a symlink, perhaps from Homebrew. Use brew upgrade instead."
     [[ ! -e $target || -O $target ]] || die "$target belongs to another user."
     # Same-directory rename, so a running watcher keeps its old file and PATH never sees half a binary.

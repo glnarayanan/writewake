@@ -14,7 +14,7 @@ writewake doctor
 brew services start writewake
 ```
 
-The service runs `writewake watch --quiet` with the default state, 30-second native sampling and five-minute SMART sampling. Its PATH includes the Homebrew `bin` and `sbin` folders, so it finds `smartctl`. launchd restarts it only after a crash. A clean stop or a refusal, such as the storage limit or another watcher on the same history, leaves it stopped. Errors go to `$(brew --prefix)/var/log/writewake.log`.
+The service runs `writewake watch --quiet` with the default state, 30-second native sampling and five-minute SMART sampling. Its PATH includes the Homebrew `bin` and `sbin` folders, so it finds `smartctl`. launchd restarts it only after a crash. A clean stop or a refusal, such as the storage limit or another watcher on the same history, leaves it stopped. The service keeps no log file. If it stops, run `writewake watch` in a terminal to see the error.
 
 Run only one background watcher. If you staged the experimental pilot from [service.md](service.md), stop it before starting the Homebrew service:
 
