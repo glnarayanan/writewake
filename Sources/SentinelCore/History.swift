@@ -32,6 +32,15 @@ public final class History {
     public let machine: String
     public let salt: String
 
+    private static func requireUnusedSidecars(_ path: String) throws {
+        for suffix in ["-journal", "-wal", "-shm"] {
+            var info = stat()
+            guard lstat(path + suffix, &info) != 0, errno == ENOENT else {
+                throw SentinelError("SQLite recovery files at destination. Preserve them and verify the database path.")
+            }
+        }
+    }
+
     // Only a genuinely absent history permits first-run discovery. Never recover
     // from an unsafe path, unreadable database or schema error with a new salt.
     public static func existing(in directory: URL) throws -> History? {
@@ -76,9 +85,11 @@ public final class History {
         // Supported histories use DELETE journals. Even a read-only WAL open can create sidecars.
         let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { throw SentinelError("Cannot read database header") }
-        defer { close(fd) }
         var versions = [UInt8](repeating: 0, count: 2)
-        guard pread(fd, &versions, 2, 18) == 2, versions == [1, 1] else {
+        let count = pread(fd, &versions, 2, 18)
+        // A raw close after BEGIN can release the process's SQLite advisory locks.
+        close(fd)
+        guard count == 2, versions == [1, 1] else {
             throw SentinelError("Expected a rollback-journal SQLite history. Use a consistent SQLite backup for WAL data.")
         }
         var handle: OpaquePointer?
@@ -155,6 +166,10 @@ public final class History {
         }
         defer { free(resolved) }
         let filename = String(cString: resolved) + "/history.sqlite3"
+        var existing = stat()
+        if lstat(filename, &existing) != 0 && errno == ENOENT {
+            try Self.requireUnusedSidecars(filename)
+        }
         let fd = open(filename, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
         if fd >= 0 {
             close(fd)
@@ -175,6 +190,10 @@ public final class History {
         }
         sqlite3_busy_timeout(connection, 5000)
         do {
+            try Self.execute(connection, "PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")
+            if fd >= 0 {
+                try Self.execute(connection, "PRAGMA page_size=1024;")
+            }
             try Self.execute(connection, "BEGIN IMMEDIATE;")
             let version = try Self.statement(connection, "PRAGMA user_version") { query -> Int32 in
                 guard sqlite3_step(query) == SQLITE_ROW else { throw Self.error(connection) }
@@ -182,6 +201,11 @@ public final class History {
             }
             switch version {
             case 0:
+                try Self.statement(connection, "SELECT 1 FROM sqlite_master LIMIT 1") { query in
+                    guard sqlite3_step(query) == SQLITE_DONE else {
+                        throw SentinelError("Unversioned database already contains objects. Verify --state.")
+                    }
+                }
                 try Self.execute(connection, """
                     CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS measurements(
@@ -230,16 +254,25 @@ public final class History {
                     PRAGMA user_version=5;
                     """)
             }
+            // Commit new identifiers with the schema. Never silently re-key existing evidence.
+            if version == 0 {
+                machine = try Self.identity(connection, key: "machine")
+                salt = try Self.identity(connection, key: "salt")
+            } else {
+                machine = try Self.readIdentity(connection, key: "machine")
+                salt = try Self.readIdentity(connection, key: "salt")
+            }
+            guard !machine.isEmpty, !salt.isEmpty else {
+                throw SentinelError("History identity is incomplete. Check your backup.")
+            }
             try Self.execute(connection, "COMMIT;")
-            try Self.execute(connection, "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")
+            try Self.execute(connection, "PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE;")
             let pageSize = try Self.statement(connection, "PRAGMA page_size") { query -> Int32 in
                 guard sqlite3_step(query) == SQLITE_ROW else { throw Self.error(connection) }
                 return sqlite3_column_int(query, 0)
             }
             guard pageSize > 0 else { throw SentinelError("Invalid SQLite page size") }
             try Self.execute(connection, "PRAGMA max_page_count=\(storageBudgetBytes * 48 / 100 / Int(pageSize));")
-            machine = try Self.identity(connection, key: "machine")
-            salt = try Self.identity(connection, key: "salt")
         } catch {
             try? Self.execute(connection, "ROLLBACK;")
             sqlite3_close(connection)
@@ -569,6 +602,12 @@ public final class History {
         guard let resolved = realpath(parent.path, nil) else { throw SentinelError("Backup directory is unavailable") }
         defer { free(resolved) }
         let path = String(cString: resolved) + "/" + url.lastPathComponent
+        var parentInfo = stat()
+        guard stat(String(cString: resolved), &parentInfo) == 0,
+              parentInfo.st_uid == geteuid(), parentInfo.st_mode & 0o022 == 0 else {
+            throw SentinelError("Choose a backup directory you own without group or public write access.")
+        }
+        try Self.requireUnusedSidecars(path)
         let file = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard file >= 0 else { throw SentinelError("Backup destination must be a new file") }
         var original = stat()
@@ -612,7 +651,9 @@ public final class History {
     private static func readIdentity(_ db: OpaquePointer, key: String) throws -> String {
         try statement(db, "SELECT value FROM metadata WHERE key=?") { query in
             try bind(query, 1, key)
-            guard sqlite3_step(query) == SQLITE_ROW else { throw error(db) }
+            guard sqlite3_step(query) == SQLITE_ROW else {
+                throw SentinelError("Cannot read history identity. Check database integrity and your backup.")
+            }
             return string(query)
         }
     }

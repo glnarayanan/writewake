@@ -121,3 +121,22 @@ private func withDirectory(_ body: (URL) throws -> Void) throws {
         #expect(anonymous.id == nil && anonymous.bsdName == device.bsdName)
     }
 }
+
+@Test func orphanedRecoveryFilesBlockCreationAndBackup() throws {
+    try withDirectory { root in
+        let source = try History(directory: root.appendingPathComponent("source"))
+        let db = root.appendingPathComponent("history.sqlite3")
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let recovery = URL(fileURLWithPath: db.path + suffix)
+            let bytes = Data("fixture".utf8)
+            try bytes.write(to: recovery)
+            #expect(throws: SentinelError.self) { try History(directory: root) }
+            #expect(throws: SentinelError.self) { try source.backup(to: db) }
+            #expect(!FileManager.default.fileExists(atPath: db.path))
+            #expect(try Data(contentsOf: recovery) == bytes)
+            try FileManager.default.removeItem(at: recovery)
+        }
+        try source.backup(to: db)
+        #expect(try History(reading: root).machine == source.machine)
+    }
+}

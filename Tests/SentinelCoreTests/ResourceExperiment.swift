@@ -274,3 +274,74 @@ func boundedResourceExperiment() throws {
         try PilotHealth.bytes(in: dir.appendingPathComponent("missing"))
     }
 }
+
+@Test func boundedRetentionPreservesSMARTAndUnexpiredWindows() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let db = try History(directory: dir)
+    for i in 1...67 {
+        let frame = fixtureFrame(i)
+        let window = try #require(NativeWindow([frame]))
+        try db.append(i == 1 ? [fixtureSMART(i, at: frame.time)] : [], nativeWindow: window)
+    }
+    let boundary = fixtureFrame(66).time
+    let now = boundary.addingTimeInterval(30 * 86400)
+    try db.pruneDiagnostics(now: now)
+    #expect(try db.windows(since: .distantPast).count == 3)
+    try db.pruneDiagnostics(now: now)
+    let retained = try db.windows(since: .distantPast)
+    #expect(retained.count == 2 && retained.last?.end == boundary)
+    #expect(try db.read().count == 1)
+    #expect(try db.integrity())
+}
+
+@Test func fullDatabaseRollsBackWholeBatchAndCanReopen() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    func row(_ i: Int) -> StorageSample { fixtureSMART(i, at: fixtureFrame(i).time) }
+    let machine: String
+    do {
+        let db = try History(directory: dir, storageBudgetBytes: 512000)
+        machine = db.machine
+        try db.append([row(1)])
+        var oversized = row(3)
+        oversized.issue = String(repeating: "x", count: 260000)
+        #expect(throws: SentinelError.self) { try db.append([row(2), oversized]) }
+        #expect(try db.read().count == 1)
+        #expect(try db.integrity())
+        try db.append([row(4)])
+    }
+    let bytes = try Data(contentsOf: dir.appendingPathComponent("history.sqlite3"))
+    #expect(bytes[16] == 4 && bytes[17] == 0)
+    #expect(bytes[18] == 1 && bytes[19] == 1)
+    #expect(bytes.count <= 512000 * 48 / 100)
+    let reopened = try History(reading: dir)
+    #expect(reopened.machine == machine)
+    #expect(try reopened.read().map(\.time) == [row(1).time, row(4).time])
+}
+
+@Test func existingHistoryKeepsPageSizeAndRejectsIdentityLoss() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    let url = dir.appendingPathComponent("history.sqlite3")
+    try Data().write(to: url)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    func sql(_ statement: String) throws {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open(url.path, &db) == SQLITE_OK,
+              sqlite3_exec(db, statement, nil, nil, nil) == SQLITE_OK else { throw SentinelError("Fixture SQL failed") }
+    }
+    try sql("PRAGMA page_size=4096; PRAGMA user_version=0;")
+    let machine = try History(directory: dir).machine
+    #expect(try History(directory: dir).machine == machine)
+    try sql("DELETE FROM metadata WHERE key='salt'")
+    let original = try Data(contentsOf: url)
+    #expect(original[16] == 16 && original[17] == 0)
+    #expect(throws: SentinelError.self) { try History(directory: dir) }
+    #expect(try Data(contentsOf: url) == original)
+    try sql("PRAGMA user_version=0")
+    #expect(throws: SentinelError.self) { try History(directory: dir) }
+}
