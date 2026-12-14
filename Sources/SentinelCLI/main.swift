@@ -334,7 +334,7 @@ private func run() throws {
     func openHistory() throws -> History {
         do {
             if Guide.queries.contains(command) { return try History(reading: state) }
-            return try History(directory: state, storageBudgetBytes: budget * 1_000_000)
+            return try History(directory: state, storageBudgetBytes: budget * 1_000_000, compactIfNew: command == "watch")
         } catch {
             if let pilotState { recordPilotStartupFailure(error, state: pilotState, storage: true) }
             throw error
@@ -499,8 +499,12 @@ private func run() throws {
         let disposition = command == "pause" ? "Automatic diagnostics paused" : "Automatic diagnostics resumed"
         if json { try emit(["status": disposition]) } else { print(disposition) }
     case "backup":
+        let compact = args.flag("--compact")
+        let legacy = args.flag("--legacy")
+        guard !(compact && legacy) else { throw SentinelError("Choose either --legacy or --compact") }
         guard args.values.count == 1 else { throw SentinelError("Provide one new backup file path") }
-        try openHistory().backup(to: URL(fileURLWithPath: args.values[0]))
+        try openHistory().backup(to: URL(fileURLWithPath: args.values[0]),
+                                 format: compact ? .compact : legacy ? .legacy : .original)
         if json { try emit(["status": "backup complete"]) } else { print("Backup complete") }
     case "prune":
         let days = try takeInt(&args, "--days", 30)

@@ -73,6 +73,8 @@ launchctl bootout "$domain/$label"
 
 ## Backup and recovery
 
+Review [history formats](architecture.md#storage-and-continuity) before changing a selected generation. A fresh watcher creates schema 6. Existing schema 5 states stay on schema 5. An executable rollback cannot reverse a data-format change. Stop the exact service, preserve the complete original directory including sidecars, and verify a separate legacy snapshot with the earlier executable and its storage allowance before switching. Never overlay a snapshot on a live database or its sidecars.
+
 Use the SQLite backup command while stopped if a backup is needed. The destination must be new. Store the verified backup in a private durable location outside the pilot state.
 
 ```sh

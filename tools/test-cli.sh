@@ -105,6 +105,20 @@ done
 "$bin" health --state "$state" | grep 'Synthetic NVMe'
 "$bin" backup "$work/backup.sqlite3" --state "$state"
 [[ $(sqlite3 -readonly "$work/backup.sqlite3" 'PRAGMA quick_check; SELECT count(*) FROM measurements') == $'ok\n3' ]]
+mkdir "$work/compact" "$work/legacy"
+"$bin" backup "$work/compact/history.sqlite3" --compact --state "$state"
+"$bin" backup "$work/legacy/history.sqlite3" --legacy --state "$work/compact"
+for copy in compact legacy; do
+    expected=6
+    if [[ $copy == legacy ]]; then expected=5; fi
+    [[ $(sqlite3 -readonly "$work/$copy/history.sqlite3" 'PRAGMA user_version') == "$expected" ]]
+    for query in report processes incidents export anomalies; do
+        "$bin" "$query" --json --state "$work/$copy" | cmp - "$work/$query"
+    done
+    "$bin" inspect "$id" --state "$work/$copy" --json | cmp - "$work/inspect"
+done
+if "$bin" backup "$work/conflict" --legacy --compact --state "$state" 2>/dev/null; then exit 1; fi
+[[ ! -e $work/conflict ]]
 "$bin" export --format csv --state "$state" > "$work/export.csv"
 grep -q 'example-ssd' "$work/export.csv"
 shasum -a 256 -c "$work/before"
