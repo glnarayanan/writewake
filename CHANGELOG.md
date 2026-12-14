@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased · Lowercase history folder
+## 0.1.2 · Lowercase history folder
 
 - Default history is now `~/Library/Application Support/writewake`. The first run renames an existing `Writewake` folder, unless a watcher still holds it. Until then, case-insensitive volumes (the macOS default) keep using the old folder.
 
