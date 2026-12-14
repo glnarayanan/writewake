@@ -16,8 +16,13 @@ echo "Commit: $(git rev-parse HEAD 2>/dev/null || echo unknown)"
 sw_vers -productVersion
 swift --version
 
+# Command Line Tools ship the Testing macro plugin here, but the default Swift Build engine does not search it.
+swift_test=(swift test)
+plugins="$(xcode-select -p)/usr/lib/swift/host/plugins/testing"
+[[ -d $plugins ]] && swift_test+=(-Xswiftc -plugin-path -Xswiftc "$plugins")
+
 step 'Swift tests'
-swift test
+"${swift_test[@]}"
 
 step 'Release build'
 swift build -c release
@@ -51,7 +56,7 @@ fi
 
 if [[ ${WRITEWAKE_RESOURCE_TEST:-} == 1 ]]; then
     step 'Resource replay'
-    WRITEWAKE_RESOURCE_TEST=1 swift test --filter boundedResourceExperiment
+    WRITEWAKE_RESOURCE_TEST=1 "${swift_test[@]}" --filter boundedResourceExperiment
 else
     skipped+=('Resource replay (set WRITEWAKE_RESOURCE_TEST=1)')
 fi
