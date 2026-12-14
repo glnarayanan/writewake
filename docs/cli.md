@@ -17,7 +17,7 @@ Run `writewake` with no arguments to read a local overview. Use `writewake --hel
 | Top writers | `writewake top --days 1 --group application` | Latest native window if no options. Group by process, application, bundle or ownership for 1–30 days. Summaries cover at most 10,080 recent windows. |
 | Historical activity | `writewake history --days 7 --device ID` | Choose one of --today, --days N, --lifetime. Default is all retained history. Obtain the opaque ID from devices or overview JSON. |
 | Investigate | `writewake anomalies`, `writewake incidents`, `writewake inspect ID` | List recent rules or linked captures, then inspect a UUID. Separate trigger evidence from later observations. |
-| Export | `writewake export --format json` | Measurement archive, optionally filtered by --device. CSV is a field subset. Keep output private. |
+| Export | `writewake export --format json` | Measurement archive, optionally filtered by --device. CSV is a field subset. A file on stdout is set to mode 0600. |
 | Import | `writewake import FILE` | Import a Writewake archive or supply --device ID for timestamped smartctl JSON. Imports stay outside live totals. |
 | Backup | `writewake backup NEW_FILE [--compact or --legacy]` | Create a consistent SQLite snapshot in a new file. Keep it outside active state. |
 | Removal | `writewake uninstall` | Manual CLI and pilot removal guidance. |
