@@ -17,6 +17,16 @@ echo "Scratch: $work"
 echo "Output: $output"
 stage="$work/package"
 mkdir "$stage" "$work/tmp"
+inputs() {
+    local item
+    for item in LICENSE Package.swift tools/package-local.sh Sources/CProcess/process.c \
+        Sources/CProcess/include/CProcess.h Sources/CSQLite/{module.modulemap,shim.h} \
+        Sources/SentinelCore/*.swift Sources/SentinelCLI/*.swift; do
+        [[ -f $item && ! -L $item && $item =~ ^[a-zA-Z0-9._/-]+$ ]] || return 1
+        shasum -a 256 "$item"
+    done
+}
+inputs > "$work/inputs.sha256"
 export TMPDIR="$work/tmp"
 cache=${CLANG_MODULE_CACHE_PATH:-"$root/.build/writewake-modules"}
 mkdir -p "$cache"
@@ -48,6 +58,8 @@ while IFS= read -r rp; do
     esac
 done < "$work/rpaths"
 codesign --force --sign - --identifier com.writewake.cli "$exe"
+inputs | cmp - "$work/inputs.sha256"
+cp "$work/inputs.sha256" "$output/inputs.sha256"
 cp LICENSE "$stage/"
 cd "$stage"
 cat > README.md <<'DOC'
@@ -107,3 +119,4 @@ stat -f '%z %N' "$archive"
 shasum -a 256 "$archive" > SHA256SUMS
 shasum -a 256 -c SHA256SUMS
 cat SHA256SUMS
+shasum -a 256 inputs.sha256 extracted/writewake
