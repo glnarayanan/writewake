@@ -2,7 +2,15 @@
 
 The user-owned Swift executable holds a sleeping foreground or LaunchAgent watcher. Native libproc and I/O Registry sampling run together every 30 seconds by default. VM snapshots accompany those samples. The smartctl adapter runs every five minutes by default. Both settings are provisional and configurable. Each process delta uses the same PID and native start token within a watcher session. Durable sessions include the boot identifier when macOS provides it. A process first seen or first readable supplies a baseline. A missing process, ambiguous PID reuse, inaccessible counters and counter decreases cannot establish the writes in the missing interval.
 
-Writewake keeps one collector implementation for both binary names. Historical CLI queries use a schema-checked read transaction. Reports and anomaly detection retain comparable device-counter deltas across missing measurements while excluding interrupted rates. State inventory now drains its own temporary Foundation objects on return. Persistence and retention policy are unchanged.
+Writewake keeps one collector implementation for both binary names. Historical CLI queries use a schema-checked read transaction. State inventory and atomic checkpoint replacement each drain temporary Foundation objects in a narrow scope.
+
+## Storage and continuity
+
+New histories use 1 KiB SQLite pages. Existing files retain their original page size. Both use schema 5, rollback journals in DELETE mode and FULL synchronous commits. Initial identity creation commits with the schema. A missing identity on a versioned database stops the writer. Keep orphaned recovery files with the original database for inspection. Never delete a journal to force a read. A read-only query cannot recover an interrupted writer.
+
+Run queries and the writer in separate processes. Long reads can delay commits. Within one process, mixing read-only and writable connections on the same file has also caused a lock error in testing. Keep read transactions short. The main file has a separate 48% share of the state budget. A full file can stop new commits before the total directory warning. Each hourly prune removes up to 64 expired rows per diagnostic table and can cascade to linked follow-ups. It preserves SMART measurements. Free pages can be reused without shrinking the file. Back up before changing retention.
+
+A watcher attaches a random observation identifier to new SMART attempts and native windows. A restart, change in the unambiguous monitored device set or failed SMART batch commit starts another observation period. Comparable cumulative counters still contribute once across boundaries. A changed identifier, missing write attempt, inconsistent clocks or observed sleep prevents the affected rate from contributing to peaks or detection. Legacy and manual pairs without tags retain endpoint rates under the previous clock checks. Matching tags alone cannot establish full observation or process coverage.
 
 ## Evidence
 

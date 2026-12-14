@@ -8,7 +8,7 @@
 
 Writewake is an early-stage, local macOS CLI for investigating SSD writes. It records SMART and VM history, samples native process and block activity, and builds incidents from authorized diagnostic traces. It makes no network requests during normal use.
 
-**Developer preview.** Continuous monitoring has exceeded the 5 MB/day write target and shown memory growth. Start with manual sampling. Review [measurement limitations](docs/architecture.md) before choosing unattended monitoring.
+**Developer preview.** Start with manual sampling. The local alpha.4 candidate reduces persistence overhead for new histories, but continuous monitoring still exceeds the 5 MB/day write target in synthetic replay. The memory fixes need sustained field validation. Review [measurement limitations](docs/architecture.md) before choosing unattended monitoring.
 
 ## Quick start
 
@@ -58,6 +58,7 @@ Manual live capture requires local sudo authorization. It launches only Apple's 
 
 - SMART host writes, block driver I/O and process I/O use different accounting boundaries. The process sampler ranks observed deltas across the host, with no physical device assignment. It can miss writes from unreadable processes, short-lived processes and work attributed to the kernel.
 - Device reports describe observed intervals. Intervals spanning the selected date window boundary are excluded from its total. Sleep, clock changes, missing timing and long gaps suppress interval rates. Imported checkpoints remain outside live totals.
+- Watcher restarts can preserve device byte totals while interrupting observation. New watcher records mark these boundaries. Two legacy or manual samples alone cannot establish continuous observation.
 - NVMe units are 512,000 bytes. VM page counters are logical measurements. Health, percentage used and host writes do not establish a failure date.
 - The default total budget is 100 MB, with about 48 MB allocated to the main SQLite file to leave room for journaling. The watcher prunes diagnostic records in bounded batches. SMART rollups and automatic quota recovery remain pending. Treat exports, backups and incidents as private.
 

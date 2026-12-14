@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### 0.1.0-alpha.4 · Local candidate
+
+- Exclude detected watcher boundaries from SMART rates, peaks and anomaly decisions. Preserve cumulative device evidence and session tags on export and reimport.
+- Require complete multi-device SMART polling for pilot freshness. Retain recent failure times after recovery.
+- Use smaller pages for new SQLite histories. Keep existing history layout, journal policy, synchronization, cadence and retention. Refuse missing history identity, occupied unversioned databases and orphan recovery files at new destinations.
+- Validate command arguments earlier. Report partial standalone measurements and explain uncertain historical coverage.
+- Record package input checksums alongside each local archive. Extend offline tests for session changes, quota failures, retention, backups and first use.
+
+### Earlier development
+
 - Made doctor and devices safe before history exists. Discovery reuses an existing identity read-only and withholds IDs on first use. Added isolated discovery checks.
 
 - Introduced Writewake with a temporary `ssd-sentinel` compatibility executable and unchanged storage and service identifiers.
