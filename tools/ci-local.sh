@@ -30,6 +30,7 @@ bin="$(swift build -c release --show-bin-path)"
 
 step 'Shell syntax'
 for script in tools/*.sh; do bash -n "$script"; done
+bash tools/test-install.sh
 if command -v shellcheck > /dev/null; then (cd tools && shellcheck -x -s bash -S warning ./*.sh); else skipped+=('ShellCheck (not installed)'); fi
 
 step 'CLI integration'
