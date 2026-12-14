@@ -121,6 +121,8 @@ if "$bin" backup "$work/conflict" --legacy --compact --state "$state" 2>/dev/nul
 [[ ! -e $work/conflict ]]
 "$bin" export --format csv --state "$state" > "$work/export.csv"
 grep -q 'example-ssd' "$work/export.csv"
+(umask 022; "$bin" export --state "$state" > "$work/export-shared.json")
+[[ $(stat -f %Lp "$work/export-shared.json") == 600 ]]
 shasum -a 256 -c "$work/before"
 for suffix in -journal -shm -wal; do [[ ! -e $db$suffix ]]; done
 "$bin" --help --json > "$work/guide"

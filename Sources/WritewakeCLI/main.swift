@@ -421,6 +421,12 @@ private func run() throws {
         let format = try args.option("--format") ?? "json"
         try args.done()
         guard ["json", "csv"].contains(format) else { throw WritewakeError("Expected json or csv") }
+        // A shell redirect creates the file with the shell's umask, often 0644. Keep the archive private.
+        var output = stat()
+        if fstat(STDOUT_FILENO, &output) == 0, output.st_mode & S_IFMT == S_IFREG, output.st_mode & 0o077 != 0,
+           fchmod(STDOUT_FILENO, output.st_mode & 0o700) != 0 {
+            throw WritewakeError("Export file is readable by other users. Write to a private file.")
+        }
         let rows = try openHistory().read(device: device)
         if format == "json" { try emit(HistoryExport(rows)) }
         else {

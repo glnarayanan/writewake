@@ -18,6 +18,11 @@
 - When the main file reaches 75% of its allowance, pruning uses one-day retention until usage falls.
 - `boundedResourceExperiment` now fails when a replayed watcher would write 5 MB/day or more.
 
+### Security
+
+- `export` now sets a regular file on standard output to mode 0600. Shell redirects otherwise follow the shell umask, often 0644.
+- SECURITY.md links straight to GitHub private vulnerability reporting and gives a fallback contact path.
+
 ### 0.1.0-alpha.5 · Local storage preview
 
 - Use compact SQLite history for a watcher starting with no database. Retain FULL synchronization and the sampling, health and retention schedules.
