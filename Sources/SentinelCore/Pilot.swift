@@ -139,6 +139,10 @@ public struct PilotHealth: Codable {
     public var nativeFailures = 0
     public var smartFailures = 0
     public var persistenceFailures = 0
+    // Preserve the latest failure after a successful retry clears the streak.
+    public var lastNativeFailure: Date?
+    public var lastSMARTFailure: Date?
+    public var lastPersistenceFailure: Date?
     public var nativeIssue: String?
     public var smartIssue: String?
     public var configurationIssue: String?
@@ -172,7 +176,8 @@ public struct PilotHealth: Codable {
         if smart { lastSMART = now }
     }
 
-    public mutating func persistenceFailed(_ issue: String) {
+    public mutating func persistenceFailed(_ issue: String, at time: Date = Date()) {
+        lastPersistenceFailure = time
         persistenceFailures += 1
         persistenceIssue = String(issue.prefix(512))
         if persistenceFailures >= 3 { pausedReason = "Repeated storage persistence failure" }

@@ -39,13 +39,21 @@ reject_queries() {
 }
 # Health, like overview, accepts an absent database.
 for query in status history report processes top anomalies incidents inspect export; do
-    if "$bin" "$query" --state "$state" --json > "$work/out" 2> "$work/error"; then exit 1; fi
+    set -- "$query"
+    if [[ $query == inspect ]]; then set -- inspect "$id"; fi
+    if "$bin" "$@" --state "$state" --json > "$work/out" 2> "$work/error"; then exit 1; fi
     grep -q 'No history found' "$work/error"
 done
 [[ ! -e $state ]]
 if "$bin" overview --bad --state "$state" > "$work/out" 2> "$work/error"; then exit 1; else [[ $? == 1 ]]; fi
 [[ ! -s $work/out && ! -e $state ]]
 grep -q 'overview --help' "$work/error"
+for cmd in sample capture pause resume prune import watch; do
+    if "$bin" "$cmd" --bad --state "$state" --json > "$work/out" 2> "$work/error"; then exit 1; fi
+    [[ ! -s $work/out && -s $work/error && ! -e $state ]]
+done
+if "$bin" watch --interval 0 --state "$state" > "$work/out" 2> "$work/error"; then exit 1; fi
+[[ ! -e $state ]]
 "$bin" import Examples/smartctl-checkpoint.json --device archived-ssd --state "$state" --json > "$work/import"
 "$bin" overview --state "$state" | grep 'checkpoint only'
 sqlite3 -bail "$db" <<'SQL'
@@ -182,6 +190,31 @@ sqlite3 "$db" "DELETE FROM measurements; DELETE FROM native_windows; DELETE FROM
 for query in status history anomalies incidents health; do
     [[ $("$bin" "$query" --state "$state" --json) == '[]' ]]
 done
+sqlite3 -bail "$db" <<'SQL'
+WITH samples(t,u,session) AS (VALUES
+    (100,'1','00000000-0000-4000-8000-000000000001'),
+    (242,'5001','00000000-0000-4000-8000-000000000002'))
+INSERT INTO measurements(machine,device,source,timestamp,payload)
+SELECT 'fixture','ssd','live',t,json_object('machine','fixture','device','ssd',
+ 'source','live','boot','fixture','collectorSession',session,'time',t*1000,
+ 'continuous',t*1000000000,'awake',t*1000000000,
+ 'smart',json_object('exitStatus',0,'warnings',json_array(),'counters',json_object('data_units_written',u)))
+FROM samples ORDER BY t;
+SQL
+"$bin" history --state "$state" --json | perl -MJSON::PP -0777 -ne '
+    my $d = decode_json($_)->[0];
+    die unless $d->{observedWriteBytes} eq "2560000000" && !defined $d->{qualifiedPeakBytesPerSecond}
+      && $d->{intervals}[0]{flags}[0] eq "collector session changed";
+'
+"$bin" history --state "$state" | grep 'collector session changed'
+"$bin" export --state "$state" > "$work/session"
+"$bin" import "$work/session" --state "$work/reimport" >/dev/null
+"$bin" export --state "$work/reimport" | perl -MJSON::PP -0777 -ne '
+    my $rows = decode_json($_)->{measurements};
+    die unless @$rows == 2 && $rows->[0]{collectorSession} ne $rows->[1]{collectorSession}
+      && !grep { $_->{source} ne "sentinel-export" } @$rows;
+'
+echo 'PASS: session boundary, aggregate volume and archive round trip'
 sqlite3 "$db" 'PRAGMA journal_mode=WAL;'
 reject_queries
 [[ ! -e $db-shm && ! -e $db-wal ]]

@@ -108,6 +108,7 @@ public struct SystemMetrics: Codable {
 }
 
 public struct StorageSample: Codable {
+    public var collectorSession: UUID?
     public var machine: String
     public var device: String
     public var time: Date
@@ -119,7 +120,12 @@ public struct StorageSample: Codable {
     public var system: SystemMetrics?
     public var issue: String?
     public var expectedInterval: Double?
-    var hasWriteUnits: Bool { smart?.counters["data_units_written"].flatMap(UInt128.init) != nil }
+    public var hasWriteUnits: Bool { smart?.counters["data_units_written"].flatMap(UInt128.init) != nil }
+
+    public static func completePoll(_ rows: [Self], expectedDevices: Int) -> Bool {
+        expectedDevices > 0 && rows.count == expectedDevices &&
+            Set(rows.map(\.device)).count == expectedDevices && rows.allSatisfy(\.hasWriteUnits)
+    }
 
     public init(machine: String, device: String, time: Date, source: String,
                 boot: String? = nil, continuous: UInt64? = nil, awake: UInt64? = nil,
@@ -210,6 +216,12 @@ public struct Interval: Codable {
         let active = sameBoot ? Self.seconds(previous.awake, current.awake) : nil
         let utcElapsed = end.timeIntervalSince(start)
         if !sameBoot { flags.append("boot continuity unknown or changed") }
+        if previous.collectorSession != current.collectorSession {
+            flags.append("collector session changed")
+        }
+        if let continuousSeconds, active.map({ $0 > continuousSeconds + 2 }) ?? true {
+            flags.append("awake time unavailable or inconsistent")
+        }
         if let continuousSeconds, abs(continuousSeconds - utcElapsed) > 2 {
             flags.append("wall clock changed")
         }

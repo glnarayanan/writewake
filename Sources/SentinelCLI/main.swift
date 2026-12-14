@@ -101,6 +101,9 @@ private func show(_ reports: [DeviceReport], status: Bool) {
         Terminal.line("  Observed interval writes  \(Terminal.bytes(row.observedWriteBytes))")
         Terminal.line("  Intervals: \(row.intervals.count); flagged: \(row.intervals.filter { !$0.flags.isEmpty }.count)")
         Terminal.line("  Qualified peak  " + Terminal.rate(row.qualifiedPeakBytesPerSecond))
+        if row.latestLive != nil && row.latestLive?.collectorSession == nil {
+            Terminal.line("  Legacy or manual endpoints. Continuous monitoring is unverified.")
+        }
         if !status, let last = row.intervals.last {
             Terminal.line("  Last interval ending \(Terminal.timestamp(last.end))  \(Terminal.rate(last.writeBytesPerSecond))")
             if !last.flags.isEmpty { Terminal.line("  " + last.flags.joined(separator: " • ")) }
@@ -328,27 +331,28 @@ private func run() throws {
         try args.done()
         return try discover(state: state, doctor: command == "doctor", json: json)
     }
-    let history: History
-    do {
-        if Guide.queries.contains(command) {
-            history = try History(reading: state)
-        } else {
-            history = try History(directory: state, storageBudgetBytes: budget * 1_000_000)
+    func openHistory() throws -> History {
+        do {
+            if Guide.queries.contains(command) { return try History(reading: state) }
+            return try History(directory: state, storageBudgetBytes: budget * 1_000_000)
+        } catch {
+            if let pilotState { recordPilotStartupFailure(error, state: pilotState, storage: true) }
+            throw error
         }
-    }
-    catch {
-        if let pilotState { recordPilotStartupFailure(error, state: pilotState, storage: true) }
-        throw error
     }
 
     switch command {
     case "sample":
         try args.done()
+        let history = try openHistory()
         let rows = try collect(history, devices: NativeCollectors.devices(salt: history.salt),
                                provider: SmartctlProvider.discover().map(SmartctlProvider.init))
         if json { try emit(rows) }
         else {
-            for row in rows { print("\(row.device)  \(row.issue ?? "sample stored")") }
+            for row in rows {
+                Terminal.line("\(row.device)  " + (row.issue ?? (row.hasWriteUnits
+                    ? "sample stored" : "partial sample stored, SMART write counter unavailable")))
+            }
         }
         if rows.allSatisfy({ $0.smart?.counters.isEmpty != false }) { exit(2) }
     case "status", "report":
@@ -367,6 +371,7 @@ private func run() throws {
         } else {
             since = today || command == "status" ? Calendar.current.startOfDay(for: Date()) : nil
         }
+        let history = try openHistory()
         var reports = Reports.summarize(try history.read(device: device), since: since)
         if command == "status" {
             let window = try history.latestNativeWindow()
@@ -390,21 +395,23 @@ private func run() throws {
     case "import":
         guard args.values.count == 1 else { throw SentinelError("Provide one import file") }
         let data = try readBounded(args.values[0])
+        let history: History
         let rows: [StorageSample]
         if let archive = try? JSON.decoder().decode(HistoryExport.self, from: data) {
             guard archive.version == 1, device == nil else { throw SentinelError("Unsupported export version or device override") }
+            history = try openHistory()
             rows = archive.measurements.map { row in
                 guard row.source == "live" else { return row }
-                return StorageSample(machine: row.machine, device: row.device, time: row.time,
-                                   source: "sentinel-export", boot: row.boot, continuous: row.continuous,
-                                   awake: row.awake, smart: row.smart, system: row.system, issue: row.issue,
-                                   expectedInterval: row.expectedInterval)
+                var imported = row
+                imported.source = "sentinel-export"
+                return imported
             }
         } else {
             let smart = try SMART.parse(data)
             guard let date = smart.timestamp, !smart.counters.isEmpty, let device, !device.isEmpty else {
                 throw SentinelError("SMART import needs timestamped NVMe counters and an explicit --device identity")
             }
+            history = try openHistory()
             rows = [StorageSample(machine: history.machine, device: device, time: date, source: "smartctl-json", smart: smart)]
         }
         let inserted = try history.append(rows)
@@ -414,7 +421,7 @@ private func run() throws {
         let format = try args.option("--format") ?? "json"
         try args.done()
         guard ["json", "csv"].contains(format) else { throw SentinelError("Expected json or csv") }
-        let rows = try history.read(device: device)
+        let rows = try openHistory().read(device: device)
         if format == "json" { try emit(HistoryExport(rows)) }
         else {
             func csv(_ value: String) -> String {
@@ -430,6 +437,7 @@ private func run() throws {
             }
         }
     case "processes":
+        let history = try openHistory()
         let days = try args.option("--days")
         let group = try args.option("--group")
         try args.done()
@@ -458,14 +466,14 @@ private func run() throws {
         }
     case "anomalies":
         try args.done()
-        let rows = try history.anomalies()
+        let rows = try openHistory().anomalies()
         if !json && !rows.isEmpty { Terminal.line("Use writewake inspect ID for trigger evidence. Rules may overlap.") }
         if json { try emit(rows) }
         else if rows.isEmpty { print("No recorded anomalies.") }
         else { for row in rows { Terminal.line("\(Terminal.timestamp(row.end))  \(row.id)  \(row.reason)") } }
     case "incidents":
         try args.done()
-        let rows = try history.incidentReferences()
+        let rows = try openHistory().incidentReferences()
         if json { try emit(rows) }
         else if rows.isEmpty { print("No recorded incidents.") }
         else { for row in rows { Terminal.line("\(Terminal.timestamp(row.time))  \(row.id)  \(row.disposition)") } }
@@ -473,6 +481,7 @@ private func run() throws {
         guard args.values.count == 1, let id = UUID(uuidString: args.values[0]) else {
             throw SentinelError("Provide one incident or anomaly UUID")
         }
+        let history = try openHistory()
         let direct = try history.incidents(id: id).first
         let anomaly = try history.anomaly(direct?.anomalyID ?? id)
         let captures = try direct.map { [$0] } ?? history.incidents(anomaly: id)
@@ -486,29 +495,30 @@ private func run() throws {
         }
     case "pause", "resume":
         try args.done()
-        try history.setDiagnosticsPaused(command == "pause")
+        try openHistory().setDiagnosticsPaused(command == "pause")
         let disposition = command == "pause" ? "Automatic diagnostics paused" : "Automatic diagnostics resumed"
         if json { try emit(["status": disposition]) } else { print(disposition) }
     case "backup":
         guard args.values.count == 1 else { throw SentinelError("Provide one new backup file path") }
-        try history.backup(to: URL(fileURLWithPath: args.values[0]))
+        try openHistory().backup(to: URL(fileURLWithPath: args.values[0]))
         if json { try emit(["status": "backup complete"]) } else { print("Backup complete") }
     case "prune":
         let days = try takeInt(&args, "--days", 30)
         try args.done()
-        try history.pruneDiagnostics(retentionDays: days)
+        guard (1...365).contains(days) else { throw SentinelError("Use --days 1 through 365") }
+        try openHistory().pruneDiagnostics(retentionDays: days)
     case "capture":
         let duration = try takeInt(&args, "--duration", 60)
         let policy = try CapturePolicy(duration: duration)
         let input = args.flag("--trace-stdin")
-        let anomaly: UUID?
-        if let value = try args.option("--anomaly") {
-            guard let id = UUID(uuidString: value), try history.anomaly(id) != nil else {
-                throw SentinelError("Unknown anomaly UUID")
-            }
-            anomaly = id
-        } else { anomaly = nil }
+        let value = try args.option("--anomaly")
         try args.done()
+        let anomaly = value.flatMap(UUID.init(uuidString:))
+        if value != nil, anomaly == nil { throw SentinelError("Invalid anomaly UUID") }
+        if let anomaly, try History(reading: state).anomaly(anomaly) == nil {
+            throw SentinelError("Unknown anomaly UUID")
+        }
+        let history = try openHistory()
         let signals = SignalScope()
         let incident = try withExtendedLifetime(signals) {
             try capture(history, state: state, policy: policy, anomaly: anomaly, automatic: false,
@@ -547,6 +557,7 @@ private func run() throws {
         let detection = try DetectionPolicy(blockRate: blockRate, blockMinimumBytes: UInt64(minimum),
                                             sustainedRate: sustainedRate, sustainedCount: sustainedCount,
                                             smartRate: smartRate)
+        let history = try openHistory()
         let lock = try StateLock(directory: state, name: "watch.lock")
         let signals = SignalScope()
         let start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)

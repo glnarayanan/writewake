@@ -144,3 +144,17 @@ private func clock(_ awake: Double, _ elapsed: Double, boot: String? = "test") -
     #expect(health.freshness(clock(105, 305), now: clock(110, 310, boot: nil), limit: 120) == "unknown-clock")
     #expect(health.freshness(clock(105, 305), now: clock(110, 310, boot: "new"), limit: 120) == "unknown-clock")
 }
+
+@Test func failureTimestampOutlivesResetStreakAndLegacyDecode() throws {
+    var state = PilotHealth()
+    let legacy = try JSON.encoder().encode(state)
+    state = try JSON.decoder().decode(PilotHealth.self, from: legacy)
+    #expect(state.lastPersistenceFailure == nil)
+    let now = Date(timeIntervalSince1970: 1024)
+    state.persistenceFailed("fixture", at: now)
+    state.persistenceFailures = 0
+    state.persistenceIssue = nil
+    let restored = try JSON.decoder().decode(PilotHealth.self, from: JSON.encoder().encode(state))
+    #expect(restored.lastPersistenceFailure == now)
+    #expect(restored.persistenceFailures == 0)
+}

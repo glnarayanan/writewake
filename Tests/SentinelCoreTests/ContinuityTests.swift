@@ -115,3 +115,41 @@ private func attempt(_ seconds: UInt64, _ units: Int?, boot: String = "boot",
     #expect(report.observedWriteBytes == "2560000")
     #expect(Reports.summarize(imports).first?.observedWriteBytes == nil)
 }
+
+@Test func collectorRestartRetainsDeviceEvidenceAndResetsRateEligibility() throws {
+    var first = attempt(0, 1)
+    var second = attempt(142, 5001)
+    var third = attempt(442, 5004)
+    first.collectorSession = UUID()
+    second.collectorSession = UUID()
+    third.collectorSession = second.collectorSession
+    let encoded = try JSON.encoder().encode(HistoryExport([first, second, third]))
+    let restored = try JSON.decoder().decode(HistoryExport.self, from: encoded)
+    let report = try #require(Reports.summarize(restored.measurements).first)
+    #expect(report.observedWriteBytes == "2561536000")
+    #expect(report.intervals.count == 2)
+    let boundary = try #require(report.intervals.first)
+    #expect(boundary.flags.contains("collector session changed"))
+    #expect(boundary.writeBytesPerSecond == nil)
+    #expect(report.qualifiedPeakBytesPerSecond == 5120)
+    var detector = Detector(policy: try DetectionPolicy(smartRate: 1))
+    #expect(detector.smart(boundary, device: "disk").isEmpty)
+    first.collectorSession = nil
+    #expect(Interval(first, second)?.writeBytesPerSecond == nil)
+    second.collectorSession = nil
+    #expect(Interval(first, second)?.writeBytesPerSecond != nil)
+    second.awake = nil
+    #expect(Interval(first, second)?.writeBytesPerSecond == nil)
+    second.awake = 150_000_000_000
+    #expect(Interval(first, second)?.writeBytesPerSecond == nil)
+}
+
+@Test func smartFreshnessRequiresEveryExpectedDevice() {
+    let a = attempt(300, 0)
+    let b = attempt(300, 12, device: "second")
+    #expect(StorageSample.completePoll([a, b], expectedDevices: 2))
+    #expect(!StorageSample.completePoll([a], expectedDevices: 2))
+    #expect(!StorageSample.completePoll([a, a], expectedDevices: 2))
+    #expect(!StorageSample.completePoll([a, attempt(300, nil, device: "second")], expectedDevices: 2))
+    #expect(!StorageSample.completePoll([], expectedDevices: 0))
+}

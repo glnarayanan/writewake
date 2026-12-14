@@ -431,6 +431,7 @@ struct FrameHistory {
 }
 
 public struct NativeWindow: Codable {
+    public var collectorSession: UUID?
     public let start: Date
     public let end: Date
     public let frames: Int

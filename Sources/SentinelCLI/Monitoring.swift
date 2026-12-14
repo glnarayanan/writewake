@@ -211,6 +211,8 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
     var nextNative = clock.now
     var nextPrune = clock.now
     var precedingSMART: [String: SMARTWriteChain] = [:]
+    var session = UUID()
+    var previousDevices: Set<String>?
     var lastMeasurements: [String: StorageSample] = [:]
     var awaitingFollowup: [UUID] = []
     var iterations = 0
@@ -244,7 +246,12 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
         var discoveryIssue: String?
         do { devices = try NativeCollectors.devices(salt: history.salt) }
         catch { log(error); discoveryIssue = error.localizedDescription; devices = [] }
-        let activeDevices = Set(devices.filter(\.monitored).compactMap(\.id))
+        let selected = devices.filter(\.monitored)
+        let groups = Dictionary(grouping: selected.compactMap(\.id), by: { $0 })
+        let activeDevices = Set(groups.filter { $0.value.count == 1 }.keys)
+        // Rotate once per inventory transition, including loss of an unambiguous ID.
+        if let previousDevices, previousDevices != activeDevices { session = UUID() }
+        previousDevices = activeDevices
         detector.retainDevices(activeDevices)
         precedingSMART = precedingSMART.filter { activeDevices.contains($0.key) }
         lastMeasurements = lastMeasurements.filter { activeDevices.contains($0.key) }
@@ -256,6 +263,7 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
         }
         if let pilot {
             if let issue = frame.issue {
+                pilot.health.lastNativeFailure = frame.time
                 pilot.health.nativeFailures += 1
                 pilot.health.nativeIssue = String(issue.prefix(512))
             } else {
@@ -297,18 +305,22 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
         }
         let smartDue = start >= nextSMART
         if smartDue || (pilot != nil && start >= nextNativePersistence) {
-            let samples = smartDue
+            var samples = smartDue
                 ? measure(history, devices: devices, provider: provider, system: system, expectedInterval: Double(smartCadence))
                 : []
-            let smartOkay = samples.contains { $0.smart?.counters["data_units_written"] != nil }
+            for index in samples.indices { samples[index].collectorSession = session }
+            let smartOkay = StorageSample.completePoll(samples, expectedDevices: selected.count)
             if smartDue, let pilot {
+                if !smartOkay { pilot.health.lastSMARTFailure = frame.time }
                 pilot.health.smartFailures = smartOkay ? 0 : pilot.health.smartFailures + 1
                 pilot.health.smartIssue = smartOkay ? nil
                     : String((samples.compactMap(\.issue).first ?? "SMART counters unavailable").prefix(512))
             }
             persistenceAttempted = true
             do {
-                try history.append(samples, nativeWindow: NativeWindow(pending, cadence: cadence))
+                var window = NativeWindow(pending, cadence: cadence)
+                window?.collectorSession = session
+                try history.append(samples, nativeWindow: window)
                 pending.removeAll(keepingCapacity: true)
                 if let pilot { pilot.health.persisted(native: frame.issue == nil, smart: smartOkay, now: pilot.now) }
                 for sample in samples {
@@ -319,7 +331,11 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
                         anomalies.append(anomaly(rule, smart: .init(device: sample.device, interval: interval)))
                     }
                 }
-            } catch { reportStorageError(error) }
+            } catch {
+                // Preserve the next endpoint delta but withhold its rate after a lost poll.
+                if smartDue { session = UUID() }
+                reportStorageError(error)
+            }
             if smartDue { nextSMART = start.advanced(by: .seconds(smartCadence)) }
             nextNativePersistence = start.advanced(by: .seconds(60))
         }
