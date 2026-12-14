@@ -111,10 +111,10 @@ func describe(_ incident: Incident) {
     if incident.before != nil, incident.after != nil {
         Terminal.line("  Logical swap-outs: \(incident.logicalSwapOutBytes ?? "unavailable") bytes, swap-used change: \(incident.swapUsedChangeBytes ?? "unavailable") bytes")
     }
-    // Split up: newer compilers time out type-checking this as one expression.
-    var warnings: [String] = (incident.before?.issues ?? []) + (incident.after?.issues ?? [])
-    let samples = (incident.before?.smart ?? []) + (incident.after?.smart ?? [])
-    warnings += samples.flatMap { $0.smart?.warnings ?? [] }
+    // Split so Swift 6.1 can type-check it in time.
+    let issues = (incident.before?.issues ?? []) + (incident.after?.issues ?? [])
+    let readings = (incident.before?.smart ?? []) + (incident.after?.smart ?? [])
+    let warnings = issues + readings.flatMap { $0.smart?.warnings ?? [] }
     for item in Set(warnings).sorted() { Terminal.line("  Collection: \(item)") }
     Terminal.line("  Windows and accounting layers differ. Swap correlation and process totals do not establish physical attribution.")
     if incident.trace?.status == "external-input" { Terminal.line("  External trace input has unverified provenance and timing.") }

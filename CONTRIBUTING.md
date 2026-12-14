@@ -14,6 +14,12 @@ swift build -c release
 tools/test-cli.sh "$(swift build -c release --show-bin-path)/writewake"
 ```
 
+### Release gate
+
+Run `bash tools/ci-local.sh` on an Apple silicon Mac before every merge to main and every tag. It runs the Swift tests, the release build, shell syntax checks, the CLI and first-run checks, and the standalone archive checks. It prints the commit and toolchain, and lists each skipped check. Set `WRITEWAKE_PREVIOUS=PATH/writewake` to add the upgrade test, and `WRITEWAKE_RESOURCE_TEST=1` to add the resource replay. Set `WRITEWAKE_VERSION` to package a different version. Paste the final summary into the pull request.
+
+GitHub macOS runners are not always available, so this local run is the gate. Do not attach a self-hosted runner to this public repository.
+
 ### Local archive checks
 
 On Apple silicon, run `bash tools/package-local.sh 0.1.0` from a trusted checkout as a regular user. Supply an explicit version, `X.Y.Z` or `X.Y.Z-alpha.N`. The script builds an optimized ARM64 CLI directly from the current Swift and C sources, substitutes the version in a temporary copy, and checks the extracted ZIP. Keep its source list and deployment target aligned with Package.swift. Review the printed scratch and output directories under .build and dist. Use only output from a successful run with a verified checksum. Two builds can be compared with `cmp` on their ZIP files. Toolchain differences can affect the result.
@@ -38,4 +44,4 @@ The ignore rules opt in to specific documentation, scripts and examples. Keep lo
 
 The output directory includes an inputs.sha256 list outside the ZIP. From the same checkout, verify it with `shasum -a 256 -c OUTPUT/inputs.sha256`. This covers direct build inputs. It does not authenticate the publisher or capture the SDK and signing environment. Before publication, build from a reviewed clean commit, record the commit and toolchain, and repeat verification on an independent account. Never upload local state, scratch paths, fixture logs or private evidence. `tools/release.sh` runs these checks and publishes; see [install.md](docs/install.md#release-maintainers). Run `bash tools/test-install.sh` after changing the install script.
 
-The macOS workflow checks pull requests, pushes to main and manual runs with read-only repository permissions. It runs offline fixtures and checks the archive on ARM64 runners. It performs no service operations or release uploads. The separate resource replay is opt-in with `WRITEWAKE_RESOURCE_TEST=1 swift test --filter boundedResourceExperiment`.
+The optional macOS workflow checks pull requests, pushes to main and manual runs with read-only repository permissions. It runs offline fixtures and checks the archive on ARM64 runners. It performs no service operations or release uploads. The separate resource replay is opt-in with `WRITEWAKE_RESOURCE_TEST=1 swift test --filter boundedResourceExperiment`.
