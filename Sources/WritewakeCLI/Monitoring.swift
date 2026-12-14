@@ -188,7 +188,7 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
     let clock = ContinuousClock()
     let stop = runtime > 0 ? clock.now.advanced(by: .seconds(runtime)) : nil
     var nextSMART = clock.now
-    var nextNativePersistence = clock.now
+    var nextPersistence = clock.now
     var nextNative = clock.now
     var nextPrune = clock.now
     var precedingSMART: [String: SMARTWriteChain] = [:]
@@ -200,8 +200,17 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
     var peakMilliseconds = 0.0
     var peakCPUPercent = 0.0
     var pending: [NativeFrame] = []
+    // SMART polls wait in memory with native frames until the next batched commit.
+    var buffered: [StorageSample] = []
+    var latestPollComplete: Bool?
     var detector = Detector(policy: detection)
     func log(_ error: Error) { FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)) }
+    func commit(_ samples: [StorageSample]) throws {
+        var window = NativeWindow(pending, cadence: cadence)
+        window?.collectorSession = session
+        try history.append(samples, nativeWindow: window)
+        pending.removeAll(keepingCapacity: true)
+    }
 
     while pilot?.health.pausedReason == nil, !cancellation.cancelled, count.map({ iterations < $0 }) ?? true {
         let deadline = stop.map { min($0, nextNative) } ?? nextNative
@@ -284,25 +293,30 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
         for (process, rule) in detector.process(frame, cadence: cadence) {
             anomalies.append(anomaly(rule, process: process))
         }
-        let smartDue = start >= nextSMART
-        if smartDue || (pilot != nil && start >= nextNativePersistence) {
-            var samples = smartDue
-                ? measure(history, devices: devices, provider: provider, system: system, expectedInterval: Double(smartCadence))
-                : []
+        if start >= nextSMART {
+            var samples = measure(history, devices: devices, provider: provider, system: system,
+                                  expectedInterval: Double(smartCadence))
             for index in samples.indices { samples[index].collectorSession = session }
             let smartOkay = StorageSample.completePoll(samples, expectedDevices: selected.count)
-            if smartDue, let pilot {
+            if let pilot {
                 if !smartOkay { pilot.health.lastSMARTFailure = frame.time }
                 pilot.health.smartFailures = smartOkay ? 0 : pilot.health.smartFailures + 1
                 pilot.health.smartIssue = smartOkay ? nil
                     : String((samples.compactMap(\.issue).first ?? "SMART counters unavailable").prefix(512))
             }
+            buffered.append(contentsOf: samples)
+            latestPollComplete = smartOkay
+            nextSMART = start.advanced(by: .seconds(smartCadence))
+        }
+        // Commit after waking so status reflects post-wake samples without waiting a full batch.
+        if start >= nextPersistence || woke {
+            let samples = buffered
+            let smartOkay = latestPollComplete ?? false
+            buffered.removeAll(keepingCapacity: true)
+            latestPollComplete = nil
             persistenceAttempted = true
             do {
-                var window = NativeWindow(pending, cadence: cadence)
-                window?.collectorSession = session
-                try history.append(samples, nativeWindow: window)
-                pending.removeAll(keepingCapacity: true)
+                try commit(samples)
                 if let pilot { pilot.health.persisted(native: frame.issue == nil, smart: smartOkay, now: pilot.now) }
                 for sample in samples {
                     lastMeasurements[sample.device] = sample
@@ -313,12 +327,11 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
                     }
                 }
             } catch {
-                // Preserve the next endpoint delta but withhold its rate after a lost poll.
-                if smartDue { session = UUID() }
+                // Preserve the next endpoint delta but withhold its rate after lost polls.
+                if !samples.isEmpty { session = UUID() }
                 reportStorageError(error)
             }
-            if smartDue { nextSMART = start.advanced(by: .seconds(smartCadence)) }
-            nextNativePersistence = start.advanced(by: .seconds(60))
+            nextPersistence = start.advanced(by: .seconds(PilotPolicy.persistSeconds))
         }
         var capturedThisFrame = false
         for detected in anomalies {
@@ -366,6 +379,12 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
         }
         nextNative = start.advanced(by: .seconds(cadence))
         iterations += 1
+    }
+    if !pending.isEmpty || !buffered.isEmpty {
+        do {
+            try commit(buffered)
+            if let pilot { pilot.health.persisted(native: true, smart: latestPollComplete ?? false, now: pilot.now) }
+        } catch { log(error) }
     }
     try pilot?.finish()
     return (iterations, peakMilliseconds, peakCPUPercent)

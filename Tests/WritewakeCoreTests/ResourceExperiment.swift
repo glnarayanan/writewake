@@ -249,9 +249,57 @@ private func probeEncoding(compress: Bool) throws {
           Double(last.cpu - first.cpu) / 1e6)
 }
 
+// Mirrors watch() in a compact history: 30-second frames, SMART every five minutes, one batched
+// commit and health checkpoint per PilotPolicy.persistSeconds, and hourly pruning.
+private func replayWatcher(hours: Int) throws -> Double {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let db = try History(directory: dir, compactIfNew: true)
+    #expect(db.compact)
+    let file = dir.appendingPathComponent("pilot-health.json")
+    var health = PilotHealth()
+    health.start(.now(boot: "fixture"), policy: PilotPolicy())
+    let framesPerCommit = PilotPolicy.persistSeconds / 30
+    var pending: [NativeFrame] = []
+    var samples: [StorageSample] = []
+    let first = try Gauge()
+    for i in 1...(hours * 120) {
+        try autoreleasepool {
+            let frame = fixtureFrame(i)
+            _ = try PilotHealth.bytes(in: dir)
+            pending.append(frame)
+            if i % 10 == 1 { samples.append(fixtureSMART(i, at: frame.time)) }
+            if i % framesPerCommit == 0 {
+                try db.append(samples, nativeWindow: NativeWindow(pending))
+                pending.removeAll()
+                samples.removeAll()
+                health.persisted(native: true, smart: true, now: .now(boot: "fixture"))
+                health.lastHeartbeat = .now(boot: "fixture")
+                try JSON.encoder().encode(health).write(to: file, options: .atomic)
+            }
+            if i % 120 == 1 { try db.pruneDiagnostics(now: frame.time) }
+        }
+    }
+    // Count the deferred write-back of WAL pages into the main file as well.
+    var handle: OpaquePointer?
+    defer { sqlite3_close(handle) }
+    guard sqlite3_open_v2(dir.appendingPathComponent("history.sqlite3").path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
+          sqlite3_exec(handle, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil) == SQLITE_OK else {
+        throw WritewakeError("Cannot checkpoint replay history")
+    }
+    let last = try Gauge()
+    #expect(try db.windows(since: .distantPast).count == hours * 120 / framesPerCommit)
+    let written = last.bytes - first.bytes
+    let perDay = Double(written) * 24 / Double(hours)
+    print("WATCHER", hours, written, perDay)
+    return perDay
+}
+
 @Test(.enabled(if: ProcessInfo.processInfo.environment["WRITEWAKE_RESOURCE_TEST"] == "1"))
 func boundedResourceExperiment() throws {
     guard getuid() != 0 && getuid() == geteuid() else { throw WritewakeError("Run as ordinary user") }
+    // The gate: projected physical writes of a resident watcher stay under 5 MB/day.
+    #expect(try replayWatcher(hours: 4) < 5_000_000)
     try probeEncoding(compress: false)
     try probeEncoding(compress: true)
     for mode in ["compute", "ring", "codec", "scans", "native", "smart", "health", "duplicate", "event", "split", "everyPrune", "all", "beforeFix"] {
@@ -391,4 +439,56 @@ func boundedResourceExperiment() throws {
     #expect(try writer.read().count == 2)
     #expect(try original.read().count == 1)
     #expect(try original.anomalies().count == 1)
+}
+
+@Test func smartRollupKeepsHourTotalsAndFlaggedBoundaries() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let db = try History(directory: dir)
+    // Two hours of 5-minute polls starting on an hour boundary, with one long gap.
+    var rows: [StorageSample] = []
+    for step in 0..<24 where step != 15 {
+        let seconds = 1_699_999_200 + step * 300
+        var sample = fixtureSMART(step + 1, at: Date(timeIntervalSince1970: Double(seconds)))
+        sample.continuous = UInt64(step) * 300_000_000_000
+        sample.awake = sample.continuous
+        rows.append(sample)
+    }
+    try db.append(rows)
+    func hourly(_ samples: [StorageSample]) -> [Double: UInt128] {
+        var totals: [Double: UInt128] = [:]
+        var chain = SMARTWriteChain()
+        for sample in samples {
+            guard let interval = chain.observe(sample), interval.flags.isEmpty,
+                  let bytes = interval.writeBytes.flatMap(UInt128.init) else { continue }
+            totals[(interval.end.timeIntervalSince1970 / 3600).rounded(.down), default: 0] += bytes
+        }
+        return totals
+    }
+    let before = try db.read()
+    try db.pruneDiagnostics(now: rows[0].time.addingTimeInterval(31 * 86400))
+    let after = try db.read()
+    #expect(after.count < before.count / 2)
+    #expect(hourly(after) == hourly(before))
+    // The samples on both sides of the gap survive, so the gap stays visible.
+    #expect(after.contains { $0.time == rows[14].time } && after.contains { $0.time == rows[15].time })
+    try db.pruneDiagnostics(now: rows[0].time.addingTimeInterval(32 * 86400))
+    #expect(try db.read().count == after.count)
+    #expect(try db.integrity())
+}
+
+@Test func storagePressureShortensRetention() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let db = try History(directory: dir, storageBudgetBytes: 512_000)
+    var i = 0
+    while !(try db.underPressure()) {
+        i += 1
+        try db.append([], nativeWindow: #require(NativeWindow([fixtureFrame(i)])))
+    }
+    let count = try db.windows(since: .distantPast).count
+    // Two days old: kept under normal 30-day retention, removed under pressure.
+    try db.pruneDiagnostics(now: fixtureFrame(i).time.addingTimeInterval(2 * 86400))
+    #expect(try db.windows(since: .distantPast).count == max(0, count - 64))
+    #expect(try db.integrity())
 }

@@ -630,12 +630,15 @@ public final class History {
         }
     }
 
-    // Keep imported checkpoints and SMART samples independent of diagnostic retention.
+    // Imported checkpoints are never pruned. Live SMART samples are rolled up, never deleted outright.
+    // Above 75% of the main file allowance, retention shrinks to one day so the watcher
+    // recovers space by itself instead of filling the file and pausing.
     public func pruneDiagnostics(now: Date = Date(), retentionDays: Int = 30) throws {
         let lease = try writeLease()
         defer { withExtendedLifetime(lease) {} }
         guard (1...365).contains(retentionDays) else { throw WritewakeError("Invalid diagnostic retention") }
-        let cutoff = now.addingTimeInterval(-Double(retentionDays) * 86400)
+        let days = try underPressure() ? 1 : retentionDays
+        let cutoff = now.addingTimeInterval(-Double(days) * 86400)
         try Self.execute(db, "BEGIN IMMEDIATE;")
         do {
             for table in ["native_windows", "incidents", "anomalies", "capture_attempts"] {
@@ -647,10 +650,108 @@ public final class History {
                           sqlite3_step(query) == SQLITE_DONE else { throw Self.error(db) }
                 }
             }
+            try rollUpSMART(before: cutoff)
             try Self.execute(db, "COMMIT;")
         } catch {
             try? Self.execute(db, "ROLLBACK;")
             throw error
+        }
+    }
+
+    func underPressure() throws -> Bool {
+        func value(_ pragma: String) throws -> Int64 {
+            try Self.statement(db, "PRAGMA " + pragma) { query in
+                guard sqlite3_step(query) == SQLITE_ROW else { throw Self.error(db) }
+                return sqlite3_column_int64(query, 0)
+            }
+        }
+        let used = try value("page_count") - value("freelist_count")
+        return used * 4 >= (try value("max_page_count")) * 3
+    }
+
+    // Merge adjacent clean live intervals inside one UTC hour, keeping the first and last
+    // sample of each hour. Cumulative counters keep every hour-aligned total exact.
+    // A flagged interval (gap, sleep, reboot, session change, reset) keeps both endpoints.
+    private func rollUpSMART(before cutoff: Date) throws {
+        let series: [(String, String)] = try Self.statement(db, """
+            SELECT DISTINCT machine,device FROM measurements WHERE source='live' AND timestamp<?
+            """) { query in
+            guard sqlite3_bind_double(query, 1, cutoff.timeIntervalSince1970) == SQLITE_OK else { throw Self.error(db) }
+            var output: [(String, String)] = []
+            while sqlite3_step(query) == SQLITE_ROW {
+                output.append((Self.string(query), sqlite3_column_text(query, 1).map { String(cString: $0) } ?? ""))
+            }
+            return output
+        }
+        for (machine, device) in series {
+            let key = "smart_rollup:" + machine + ":" + device
+            let mark = try Self.statement(db, "SELECT value FROM metadata WHERE key=?") { query -> Double in
+                try Self.bind(query, 1, key)
+                return sqlite3_step(query) == SQLITE_ROW ? Double(Self.string(query)) ?? -.infinity : -.infinity
+            }
+            let rows: [(id: Int64, sample: StorageSample)] = try Self.statement(db, """
+                SELECT id,payload FROM measurements WHERE machine=? AND device=? AND source='live'
+                AND timestamp>=? AND timestamp<? ORDER BY timestamp LIMIT 2000
+                """) { query in
+                try Self.bind(query, 1, machine)
+                try Self.bind(query, 2, device)
+                guard sqlite3_bind_double(query, 3, mark) == SQLITE_OK,
+                      sqlite3_bind_double(query, 4, cutoff.timeIntervalSince1970) == SQLITE_OK else { throw Self.error(db) }
+                var output: [(Int64, StorageSample)] = []
+                while true {
+                    switch sqlite3_step(query) {
+                    case SQLITE_ROW:
+                        output.append((sqlite3_column_int64(query, 0),
+                                       try JSON.decoder().decode(StorageSample.self, from: Self.blob(query, index: 1))))
+                    case SQLITE_DONE: return output
+                    default: throw Self.error(db)
+                    }
+                }
+            }
+            guard let first = rows.first, let last = rows.last else { continue }
+            func clean(_ a: StorageSample, _ b: StorageSample) -> Bool {
+                Interval(a, b).map { $0.flags.isEmpty && $0.writeBytes != nil } ?? false
+            }
+            func hour(_ sample: StorageSample) -> Double { (sample.time.timeIntervalSince1970 / 3600).rounded(.down) }
+            var kept = first
+            var candidate: (id: Int64, sample: StorageSample)?
+            var deleted: [Int64] = []
+            var changed: [Int64: StorageSample] = [:]
+            for row in rows.dropFirst() {
+                guard let middle = candidate else { candidate = row; continue }
+                if hour(kept.sample) == hour(row.sample), clean(kept.sample, middle.sample), clean(middle.sample, row.sample) {
+                    deleted.append(middle.id)
+                    changed[middle.id] = nil
+                    var merged = row
+                    merged.sample.expectedInterval = row.sample.time.timeIntervalSince(kept.sample.time)
+                    changed[row.id] = merged.sample
+                    candidate = merged
+                } else {
+                    kept = middle
+                    candidate = row
+                }
+            }
+            for id in deleted {
+                try Self.statement(db, "DELETE FROM measurements WHERE id=?") { query in
+                    guard sqlite3_bind_int64(query, 1, id) == SQLITE_OK, sqlite3_step(query) == SQLITE_DONE else { throw Self.error(db) }
+                }
+            }
+            for (id, sample) in changed {
+                try Self.statement(db, "UPDATE measurements SET payload=? WHERE id=?") { query in
+                    let payload = try JSON.encoder().encode(sample)
+                    let status = payload.withUnsafeBytes {
+                        sqlite3_bind_blob(query, 1, $0.baseAddress, Int32($0.count), Self.transient)
+                    }
+                    guard status == SQLITE_OK, sqlite3_bind_int64(query, 2, id) == SQLITE_OK,
+                          sqlite3_step(query) == SQLITE_DONE else { throw Self.error(db) }
+                }
+            }
+            // Resume from the last row so it can anchor the next batch.
+            try Self.statement(db, "INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value") { query in
+                try Self.bind(query, 1, key)
+                try Self.bind(query, 2, String(last.sample.time.timeIntervalSince1970))
+                guard sqlite3_step(query) == SQLITE_DONE else { throw Self.error(db) }
+            }
         }
     }
 

@@ -75,7 +75,7 @@ Observed process totals are lower bounds across devices.
 
 - `watch` is a foreground collector. See `watch --help` for cadence, bounds, detection and diagnostic options. Ctrl-C stops a foreground session. Do not start a second watcher for a running pilot.
 - `pause` and `resume` persist automatic diagnostic suppression. They neither stop sampling nor authorize tracing. The service lifecycle is separate. See [service operations](service.md).
-- `capture` can invoke a separately authorized, bounded system trace. Read [diagnostic permissions](architecture.md#privilege-boundary) before attempting it. The CLI itself stays unprivileged. `--trace-stdin` uses external evidence with unverified timing. `prune` removes an expired batch of diagnostics.
+- `capture` can invoke a separately authorized, bounded system trace. Read [diagnostic permissions](architecture.md#privilege-boundary) before attempting it. The CLI itself stays unprivileged. `--trace-stdin` uses external evidence with unverified timing. `prune` removes an expired batch of diagnostics and rolls up expired SMART samples to hourly endpoints.
 - `process-probe` and `trace-summary` are engineering JSON tools. The latter reads stdin. `pilot-prepare`, `pilot-trust`, `pilot-reset` and managed launch arguments are operator interfaces. Reset only after diagnosing a stopped pilot. Setup and removal never happen implicitly.
 
 ## Machine output and exits

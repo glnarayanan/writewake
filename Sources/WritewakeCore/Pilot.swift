@@ -90,8 +90,10 @@ public enum PilotTrust {
 }
 
 public struct PilotPolicy {
-    public var nativeFreshness: Double = 120
-    public var smartFreshness: Double = 900
+    // Batch writes to stay under the 5 MB/day budget. Freshness allows one missed flush.
+    public static let persistSeconds = 900
+    public var nativeFreshness: Double = 1800
+    public var smartFreshness: Double = 1800
     public var restartWindow: Double = 900
     public var restartLimit = 3
     public var storageWarning: UInt64 = 80_000_000
