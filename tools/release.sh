@@ -40,9 +40,9 @@ read -r -p "Type $version to publish: " answer
 
 prerelease=()
 [[ $version == *-alpha.* ]] && prerelease=(--prerelease)
-git tag -a "$tag" -m "Writewake $version"
+git tag -a "$tag" -m "writewake $version"
 git push origin "$tag"
-gh release create "$tag" --repo "$repo" --verify-tag --title "Writewake $version" \
+gh release create "$tag" --repo "$repo" --verify-tag --title "writewake $version" \
     --notes-file "$notes" ${prerelease[@]+"${prerelease[@]}"} \
     "$output/$archive" "$output/SHA256SUMS" tools/install.sh
 url="https://github.com/$repo/releases/download/$tag/$archive"

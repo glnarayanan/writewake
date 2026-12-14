@@ -1,6 +1,6 @@
 # Install, upgrade and remove
 
-Writewake 0.1.0 needs an Apple silicon Mac with macOS 15 or later. Release builds are ad-hoc signed and not notarized. Homebrew and the install script download with `curl`, which does not set the quarantine flag, so Gatekeeper does not block them. A ZIP downloaded in a browser is quarantined. Prefer Homebrew or the script.
+writewake 0.1.0 needs an Apple silicon Mac with macOS 15 or later. Release builds are ad-hoc signed and not notarized. Homebrew and the install script download with `curl`, which does not set the quarantine flag, so Gatekeeper does not block them. A ZIP downloaded in a browser is quarantined. Prefer Homebrew or the script.
 
 None of these steps touch your history in `~/Library/Application Support/Writewake`. Before an upgrade that changes the history format, back it up with `writewake backup NEW_FILE.sqlite3`. See [storage and continuity](architecture.md#storage-and-continuity).
 

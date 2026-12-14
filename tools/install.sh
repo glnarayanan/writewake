@@ -1,5 +1,5 @@
 #!/bin/bash
-# Install or remove the Writewake CLI for the current user. No sudo, no service, no history changes.
+# Install or remove the writewake CLI for the current user. No sudo, no service, no history changes.
 #   curl -fsSL https://github.com/glnarayanan/writewake/releases/latest/download/install.sh | bash
 #   ... | bash -s -- --uninstall
 # Env: WRITEWAKE_VERSION=X.Y.Z pins a release. WRITEWAKE_INSTALL_DIR overrides ~/.local/bin.
@@ -18,12 +18,12 @@ main() {
         *) die "unknown option $1. Use --uninstall or no option." ;;
     esac
 
-    [[ $(uname -s) == Darwin ]] || die "Writewake runs on macOS only."
+    [[ $(uname -s) == Darwin ]] || die "writewake runs on macOS only."
     # uname -m says x86_64 under Rosetta, so ask the hardware.
-    [[ $(sysctl -n hw.optional.arm64 2>/dev/null) == 1 ]] || die "Writewake needs an Apple silicon Mac."
+    [[ $(sysctl -n hw.optional.arm64 2>/dev/null) == 1 ]] || die "writewake needs an Apple silicon Mac."
     local major
     major=$(sw_vers -productVersion | cut -d . -f 1)
-    (( major >= 15 )) || die "Writewake needs macOS 15 or later."
+    (( major >= 15 )) || die "writewake needs macOS 15 or later."
 
     local version=${WRITEWAKE_VERSION:-}
     if [[ -z $version ]]; then
@@ -38,7 +38,7 @@ main() {
     local base="https://github.com/$repo/releases/download/v$version"
     work=$(mktemp -d)  # global, so the EXIT trap still sees it after main returns
     trap 'rm -rf "$work"' EXIT
-    echo "Downloading Writewake $version"
+    echo "Downloading writewake $version"
     curl -fsSL --proto '=https' --proto-redir '=https' -o "$work/$archive" "$base/$archive" || die "download failed."
     curl -fsSL --proto '=https' --proto-redir '=https' -o "$work/SHA256SUMS" "$base/SHA256SUMS" || die "checksum download failed."
     grep -Eq "^[0-9a-f]{64}  $archive\$" "$work/SHA256SUMS" || die "SHA256SUMS does not list $archive."
@@ -69,7 +69,7 @@ uninstall() {
     local target=$1
     if [[ ! -e $target && ! -L $target ]]; then echo "Nothing to remove at $target"; return; fi
     [[ -f $target && ! -L $target && -O $target ]] || { echo "writewake install: $target was not installed by this script. Left in place." >&2; exit 1; }
-    [[ $("$target" --version 2>/dev/null) == "writewake "* ]] || { echo "writewake install: $target is not Writewake. Left in place." >&2; exit 1; }
+    [[ $("$target" --version 2>/dev/null) == "writewake "* ]] || { echo "writewake install: $target is not writewake. Left in place." >&2; exit 1; }
     rm -f "$target"
     echo "Removed $target. History in ~/Library/Application Support/Writewake was kept."
 }

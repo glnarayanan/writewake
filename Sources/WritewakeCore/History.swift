@@ -177,7 +177,7 @@ public final class History {
             throw WritewakeError("Storage budget must be 512,000–2,000,000,000 bytes")
         }
         guard geteuid() != 0, geteuid() == getuid() else {
-            throw WritewakeError("Use a regular user account for Writewake history")
+            throw WritewakeError("Use a regular user account for writewake history")
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])

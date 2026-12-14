@@ -2,7 +2,7 @@
 
 The user-owned Swift executable holds a sleeping foreground or LaunchAgent watcher. Native libproc and I/O Registry sampling run together every 30 seconds by default. VM snapshots accompany those samples. The smartctl adapter runs every five minutes by default. Both settings are provisional and configurable. Each process delta uses the same PID and native start token within a watcher session. Durable sessions include the boot identifier when macOS provides it. A process first seen or first readable supplies a baseline. A missing process, ambiguous PID reuse, inaccessible counters and counter decreases cannot establish the writes in the missing interval.
 
-Writewake keeps one collector implementation for both binary names. Historical CLI queries use a schema-checked read transaction. State inventory and atomic checkpoint replacement each drain temporary Foundation objects in a narrow scope.
+writewake keeps one collector implementation for both binary names. Historical CLI queries use a schema-checked read transaction. State inventory and atomic checkpoint replacement each drain temporary Foundation objects in a narrow scope.
 
 ## Storage and continuity
 
@@ -52,4 +52,4 @@ The experimental agent runs as the login user. Automatic tracing is disabled in 
 
 ## Diagnostic outcomes
 
-Disk operations may have bracketed flags. Writewake counts supported operations, excluded events, missing byte fields and parsing errors separately. A successful subprocess exit can still yield unusable evidence. A later capture cannot establish the cause of an earlier write burst. See the [CLI reference](cli.md) for outcomes and exit codes.
+Disk operations may have bracketed flags. writewake counts supported operations, excluded events, missing byte fields and parsing errors separately. A successful subprocess exit can still yield unusable evidence. A later capture cannot establish the cause of an earlier write burst. See the [CLI reference](cli.md) for outcomes and exit codes.

@@ -1,12 +1,12 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="brand/lockup-dark.svg">
-    <img alt="Writewake" src="brand/lockup-light.svg" width="210">
+    <img alt="writewake" src="brand/lockup-light.svg" width="210">
   </picture>
 </p>
 <p align="center"><strong>Every write leaves a wake.</strong><br>SSD health and disk-write intelligence for Mac.<br><a href="https://writewake.com">writewake.com</a></p>
 
-Writewake is an early-stage, local macOS CLI for investigating SSD writes. It records SMART and VM history, samples native process and block activity, and builds incidents from authorized diagnostic traces. It makes no network requests during normal use.
+writewake is an early-stage, local macOS CLI for investigating SSD writes. It records SMART and VM history, samples native process and block activity, and builds incidents from authorized diagnostic traces. It makes no network requests during normal use.
 
 **Developer preview.** Start with manual sampling. A replayed watcher now projects about 3 MB/day of its own disk writes, under the 5 MB/day target. That figure comes from synthetic data. A seven-day field run is still pending, and so is sustained validation of the memory fixes. Review [measurement limitations](docs/architecture.md) before choosing unattended monitoring.
 
