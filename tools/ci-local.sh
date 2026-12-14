@@ -22,7 +22,8 @@ plugins="$(xcode-select -p)/usr/lib/swift/host/plugins/testing"
 [[ -d $plugins ]] && swift_test+=(-Xswiftc -plugin-path -Xswiftc "$plugins")
 
 step 'Swift tests'
-"${swift_test[@]}"
+# The replay measures whole-process writes, so it runs alone in its own step below.
+env -u WRITEWAKE_RESOURCE_TEST "${swift_test[@]}"
 
 step 'Release build'
 swift build -c release
