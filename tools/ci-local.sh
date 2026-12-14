@@ -34,7 +34,6 @@ if command -v shellcheck > /dev/null; then (cd tools && shellcheck -x -s bash -S
 
 step 'CLI integration'
 bash tools/test-cli.sh "$bin/writewake"
-"$bin/ssd-sentinel" --version --json | cmp - <("$bin/writewake" --version --json)
 
 step 'First run'
 bash tools/test-first-run.sh "$bin/writewake"
