@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="340" height="250" viewBox="0 0 340 250" role="img" aria-label="Writewake">
-  <title>Writewake lockup</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="340" height="250" viewBox="0 0 340 250" role="img" aria-label="writewake">
+  <title>writewake lockup</title>
   <g transform="translate(170 78)" fill="none" stroke="#ffffff" stroke-width="10" stroke-linejoin="round" stroke-linecap="round">
     <path d="M0-65V-34M-76 8Q-32 2 0-34Q32 2 76 8"/>
     <path opacity=".65" d="M-76 42Q-33 36 0 2Q33 36 76 42"/>

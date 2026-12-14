@@ -93,7 +93,7 @@ enum Guide {
         "pause": Entry("[--json]", "Pause automatic tracing only. Measurements continue."),
         "resume": Entry("[--json]", "Clear diagnostic suppression. This does not enable tracing."),
         "export": Entry("[--format json|csv] [--device ID]", "Write measurement history to stdout. Keep exports private.", "--format csv"),
-        "import": Entry("FILE [--device ID] [--json]", "Store a Writewake archive or timestamped smartctl JSON as checkpoints.", "Examples/smartctl-checkpoint.json --device example-ssd"),
+        "import": Entry("FILE [--device ID] [--json]", "Store a writewake archive or timestamped smartctl JSON as checkpoints.", "Examples/smartctl-checkpoint.json --device example-ssd"),
         "backup": Entry("FILE [--compact | --legacy] [--json]", "Save a new SQLite snapshot. Convert the copy to schema 6 or 5 only on request.", "history-copy.sqlite3"),
         "prune": Entry("[--days N]", "Delete a bounded batch of expired diagnostic evidence. Default retention is 30 days.", "--days 30"),
         "process-probe": Entry("[--seconds N] [--details]", "Measure native visibility and process I/O over 1–300 seconds as JSON.", "--seconds 30"),

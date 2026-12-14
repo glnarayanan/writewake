@@ -63,7 +63,7 @@ cp "$work/inputs.sha256" "$output/inputs.sha256"
 cp LICENSE "$stage/"
 cd "$stage"
 cat > README.md <<'DOC'
-# Writewake
+# writewake
 
 Local Apple Silicon macOS test build. Ad-hoc signed, not notarized. Verify the ZIP against a trusted external SHA-256 before extracting into a new directory. Run shasum -a 256 -c SHA256SUMS and codesign --verify --strict ./writewake before use.
 

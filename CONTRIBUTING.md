@@ -1,4 +1,4 @@
-# Contributing to Writewake
+# Contributing to writewake
 
 Use the [README](README.md) and [architecture](docs/architecture.md) for scope. Keep changes focused on explaining observed disk activity on macOS. For potential vulnerabilities, use the [security guidance](SECURITY.md).
 

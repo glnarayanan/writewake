@@ -1,6 +1,6 @@
 # Security and privacy
 
-Writewake is pre-release software. No release series has a published security support period.
+writewake is pre-release software. No release series has a published security support period.
 
 ## Reporting a potential vulnerability
 

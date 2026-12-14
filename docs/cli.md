@@ -1,4 +1,4 @@
-# Writewake command reference
+# writewake command reference
 
 Run `writewake` with no arguments to read a local overview. Use `writewake --help`, `writewake help history` or `writewake history -h` for usage. Help and version exit before database access or live collection. The setup and uninstall topics describe manual operations. They cannot install or remove software.
 
@@ -18,7 +18,7 @@ Run `writewake` with no arguments to read a local overview. Use `writewake --hel
 | Historical activity | `writewake history --days 7 --device ID` | Choose one of --today, --days N, --lifetime. Default is all retained history. Obtain the opaque ID from devices or overview JSON. |
 | Investigate | `writewake anomalies`, `writewake incidents`, `writewake inspect ID` | List recent rules or linked captures, then inspect a UUID. Separate trigger evidence from later observations. |
 | Export | `writewake export --format json` | Measurement archive, optionally filtered by --device. CSV is a field subset. A file on stdout is set to mode 0600. |
-| Import | `writewake import FILE` | Import a Writewake archive or supply --device ID for timestamped smartctl JSON. Imports stay outside live totals. |
+| Import | `writewake import FILE` | Import a writewake archive or supply --device ID for timestamped smartctl JSON. Imports stay outside live totals. |
 | Backup | `writewake backup NEW_FILE [--compact or --legacy]` | Create a consistent SQLite snapshot in a new file. Keep it outside active state. |
 | Removal | `writewake uninstall` | Manual CLI and pilot removal guidance. |
 
@@ -32,7 +32,7 @@ Watcher measurements and native windows can include an optional `collectorSessio
 
 Pilot health records can include `lastNativeFailure`, `lastSMARTFailure` and `lastPersistenceFailure` in epoch milliseconds. A later success resets the streak and preserves the most recent failure time. A failed checkpoint write may prevent this evidence from reaching disk. SMART freshness advances only when every selected device has a distinct, persisted sample with a usable write counter.
 
-The default is `~/Library/Application Support/Writewake`. Writewake moves an existing `SSD Sentinel` folder there once, while no watcher holds it. The pilot uses a separately approved directory. Supply `--state DIRECTORY` after the command, or use `writewake --state DIRECTORY` for an overview. It does not search other users' homes or automatically switch databases.
+The default is `~/Library/Application Support/Writewake`. writewake moves an existing `SSD Sentinel` folder there once, while no watcher holds it. The pilot uses a separately approved directory. Supply `--state DIRECTORY` after the command, or use `writewake --state DIRECTORY` for an overview. It does not search other users' homes or automatically switch databases.
 
 The overview uses a read-only SQLite transaction on schemas 5 and 6, with existing private file and link checks. An absent database produces a first-run message. An incompatible schema produces an error without migration. The pilot health sidecar and lock are inspected separately. A foreground history without a pilot marker has unverified monitoring status. A recent stored sample alone cannot prove a watcher is running. Status, health, history, top, anomalies, incidents, inspect, export and backup now open the same read-only snapshot. The older report and processes names are aliases for history and top. Missing state yields an empty overview or health response. Other queries exit 1 with guidance. Export writes stdout and backup stages privately beside its requested destination. Doctor and devices read an existing identity from the same read-only opener. They release the database snapshot before querying hardware. A missing directory or empty private state is allowed. Unsafe files, orphaned SQLite sidecars, invalid identity and incompatible schemas produce errors. No history is repaired or initialized by discovery.
 
