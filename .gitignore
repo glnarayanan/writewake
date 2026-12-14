@@ -49,6 +49,7 @@
 
 !/tools/
 /tools/*
+!/tools/ci-local.sh
 !/tools/test-cli.sh
 !/tools/test-first-run.sh
 !/tools/test-standalone.sh
