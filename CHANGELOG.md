@@ -10,6 +10,14 @@
 - Archive imports now tag checkpoints `writewake-export`. Rows imported earlier keep `sentinel-export`.
 - Renamed the Swift modules to `WritewakeCore` and `WritewakeCLI`.
 
+### Write budget
+
+- The watcher commits native windows and SMART polls every 15 minutes, after a wake and at exit, instead of every minute. Replay projects its own writes fell from about 97 MB/day to about 3 MB/day. A crash can lose up to 15 minutes of uncommitted samples.
+- Pilot native and SMART freshness limits are now 1,800 seconds.
+- Pruning rolls live SMART samples past retention up to the first and last sample of each UTC hour, where intervals are clean. Hour-aligned totals stay exact.
+- When the main file reaches 75% of its allowance, pruning uses one-day retention until usage falls.
+- `boundedResourceExperiment` now fails when a replayed watcher would write 5 MB/day or more.
+
 ### 0.1.0-alpha.5 · Local storage preview
 
 - Use compact SQLite history for a watcher starting with no database. Retain FULL synchronization and the sampling, health and retention schedules.
