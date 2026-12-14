@@ -35,7 +35,7 @@ public enum StateDirectory {
         // Locks stop the move while an older watcher or capture still writes there.
         let locks: [StateLock]
         do { locks = try ["watch.lock", "capture.lock"].map { try StateLock(directory: legacy, name: $0) } }
-        catch { throw WritewakeError("Stop the watcher using \(legacy.path), then retry to move its history.") }
+        catch { throw WritewakeError("Stop the watcher using \(legacy.path), then retry to move its history. \(error.localizedDescription)") }
         defer { withExtendedLifetime(locks) {} }
         guard renamex_np(legacy.path, state.path, UInt32(RENAME_EXCL)) == 0 else {
             throw WritewakeError("Cannot move history from \(legacy.path) to \(state.path)")
