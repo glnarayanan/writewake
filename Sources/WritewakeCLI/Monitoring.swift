@@ -181,8 +181,8 @@ func capture(_ history: History, state: URL, policy: CapturePolicy, anomaly: UUI
 func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, historySeconds: Int, count: Int?, runtime: Int,
            detection: DetectionPolicy, capturePolicy: CapturePolicy, automatic: Bool,
            cancellation: CaptureCancellation, json: Bool, quiet: Bool,
-           providerOverride: SmartctlProvider? = nil, pilot: PilotSession? = nil)
-    throws -> (iterations: Int, peakMilliseconds: Double, peakCPUPercent: Double) {
+           providerOverride: SmartctlProvider? = nil, pilot: PilotSession? = nil, executable: String? = nil)
+    throws -> (iterations: Int, peakMilliseconds: Double, peakCPUPercent: Double, replaced: Bool) {
     let sampler = NativeSampler(historySeconds: historySeconds)
     let provider = providerOverride ?? SmartctlProvider.discover().map(SmartctlProvider.init)
     let clock = ContinuousClock()
@@ -204,6 +204,8 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
     var buffered: [StorageSample] = []
     var latestPollComplete: Bool?
     var detector = Detector(policy: detection)
+    let installed = executable.flatMap(fileIdentity)
+    var replaced = false
     func log(_ error: Error) { FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)) }
     func commit(_ samples: [StorageSample]) throws {
         var window = NativeWindow(pending, cadence: cadence)
@@ -217,6 +219,11 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
         let delay = clock.now.duration(to: deadline).components
         cancellation.wait(seconds: Double(delay.seconds) + Double(delay.attoseconds) / 1e18)
         if cancellation.cancelled || (stop.map { clock.now >= $0 } ?? false) { break }
+        // A missing file is mid-upgrade or uninstalled; only a different file means a new version.
+        if let installed, let current = executable.flatMap(fileIdentity), current != installed {
+            replaced = true
+            break
+        }
         let woke = pilot?.observeWake() ?? false
         let priorNativeFailures = pilot?.health.nativeFailures
         let priorStorageWarning = pilot.map { $0.health.storageBytes >= $0.policy.storageWarning }
@@ -387,5 +394,12 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
         } catch { log(error) }
     }
     try pilot?.finish()
-    return (iterations, peakMilliseconds, peakCPUPercent)
+    return (iterations, peakMilliseconds, peakCPUPercent, replaced)
+}
+
+/// Device and inode of the file a path resolves to, following symlinks.
+func fileIdentity(_ path: String) -> [UInt64]? {
+    var info = stat()
+    guard stat(path, &info) == 0 else { return nil }
+    return [UInt64(info.st_dev), UInt64(info.st_ino)]
 }

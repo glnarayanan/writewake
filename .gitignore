@@ -56,6 +56,7 @@
 !/tools/test-standalone.sh
 !/tools/package-local.sh
 !/tools/release.sh
+!/tools/homebrew-formula.rb
 !/tools/install.sh
 !/tools/test-install.sh
 !/tools/pilot-launch-agent.sh
