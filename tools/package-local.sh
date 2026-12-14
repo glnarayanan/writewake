@@ -21,7 +21,7 @@ inputs() {
     local item
     for item in LICENSE Package.swift tools/package-local.sh Sources/CProcess/process.c \
         Sources/CProcess/include/CProcess.h Sources/CSQLite/{module.modulemap,shim.h} \
-        Sources/SentinelCore/*.swift Sources/SentinelCLI/*.swift; do
+        Sources/WritewakeCore/*.swift Sources/WritewakeCLI/*.swift; do
         [[ -f $item && ! -L $item && $item =~ ^[a-zA-Z0-9._/-]+$ ]] || return 1
         shasum -a 256 "$item"
     done
@@ -36,16 +36,16 @@ flags=(-O -whole-module-optimization -target arm64-apple-macosx15.0 -swift-versi
 cp Sources/CProcess/include/CProcess.h "$work/"
 printf 'module CProcess { header "CProcess.h" export * }\n' > "$work/module.modulemap"
 xcrun clang -target arm64-apple-macosx15.0 -O2 -c Sources/CProcess/process.c -I Sources/CProcess/include -o "$work/process.o"
-xcrun swiftc "${flags[@]}" -parse-as-library -module-name SentinelCore -emit-module \
-    -emit-module-path "$work/SentinelCore.swiftmodule" -emit-object Sources/SentinelCore/*.swift -o "$work/core.o"
+xcrun swiftc "${flags[@]}" -parse-as-library -module-name WritewakeCore -emit-module \
+    -emit-module-path "$work/WritewakeCore.swiftmodule" -emit-object Sources/WritewakeCore/*.swift -o "$work/core.o"
 # Keep version injection local to the build.
-sed "s/static let version = \"0.1.0-dev\"/static let version = \"$version\"/" Sources/SentinelCLI/Terminal.swift > "$work/Terminal.swift"
+sed "s/static let version = \"0.1.0-dev\"/static let version = \"$version\"/" Sources/WritewakeCLI/Terminal.swift > "$work/Terminal.swift"
 sources=()
-for src in Sources/SentinelCLI/*.swift; do
+for src in Sources/WritewakeCLI/*.swift; do
     if [[ $src != */Terminal.swift ]]; then sources+=("$src"); fi
 done
 exe="$stage/writewake"
-xcrun swiftc "${flags[@]}" -module-name SentinelCLI "${sources[@]}" "$work/Terminal.swift" \
+xcrun swiftc "${flags[@]}" -module-name WritewakeCLI "${sources[@]}" "$work/Terminal.swift" \
     "$work/core.o" "$work/process.o" -o "$exe"
 xcrun strip -S -x "$exe"
 rpaths() { otool -l "$1" | awk '/cmd LC_RPATH/{getline;getline;print $2}'; }
@@ -75,7 +75,7 @@ Run ./writewake --help or install the executable in a fresh private directory:
     writewake --version
     writewake setup
 
-Install trusted smartmontools separately and put smartctl on PATH. Check with writewake doctor. See writewake history --help for reporting. Use --state with a private test directory. The default history uses the legacy SSD Sentinel application support directory. Keep exports private. Process I/O cannot identify physical writes.
+Install trusted smartmontools separately and put smartctl on PATH. Check with writewake doctor. See writewake history --help for reporting. Use --state with a private test directory. The default history is in ~/Library/Application Support/Writewake. Keep exports private. Process I/O cannot identify physical writes.
 
 No service is included. Never launch a second watcher on existing state. Keep a verified prior binary and history backup. Replace only a verified standalone executable by same-directory rename. Roll back only with compatible data. To uninstall, verify the installed path and remove just the private executable. Preserve history.
 DOC

@@ -38,7 +38,7 @@ public enum NativeCollectors {
     public static func devices(salt: String) throws -> [Device] {
         var iterator: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOMedia"), &iterator)
-                == KERN_SUCCESS else { throw SentinelError("I/O Registry media enumeration failed") }
+                == KERN_SUCCESS else { throw WritewakeError("I/O Registry media enumeration failed") }
         defer { IOObjectRelease(iterator) }
         var devices: [Device] = []
         while case let media = IOIteratorNext(iterator), media != 0 {
@@ -195,10 +195,10 @@ public struct SmartctlProvider: SMARTProvider {
 
     public func read(_ device: Device) throws -> SMART {
         guard geteuid() != 0, getuid() == geteuid() else {
-            throw SentinelError("The unprivileged SMART provider cannot run as root")
+            throw WritewakeError("The unprivileged SMART provider cannot run as root")
         }
         guard device.bsdName.wholeMatch(of: /disk[0-9]+/) != nil, device.internalDrive == true else {
-            throw SentinelError("SMART reads require a discovered internal physical device")
+            throw WritewakeError("SMART reads require a discovered internal physical device")
         }
         let subprocess = Process()
         let output = Pipe()
@@ -211,7 +211,7 @@ public struct SmartctlProvider: SMARTProvider {
         let reader = output.fileHandleForReading
         defer { try? reader.close() }
         let fd = reader.fileDescriptor
-        guard fcntl(fd, F_SETFL, O_NONBLOCK) != -1 else { throw SentinelError("Could not configure SMART output pipe") }
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) != -1 else { throw WritewakeError("Could not configure SMART output pipe") }
         try subprocess.run()
         defer {
             if subprocess.isRunning { kill(subprocess.processIdentifier, SIGKILL) }
@@ -224,17 +224,17 @@ public struct SmartctlProvider: SMARTProvider {
             let size = Darwin.read(fd, &buffer, buffer.count)
             if size > 0 {
                 data.append(contentsOf: buffer.prefix(size))
-                guard data.count <= 1_048_576 else { throw SentinelError("SMART JSON exceeded 1 MiB") }
+                guard data.count <= 1_048_576 else { throw WritewakeError("SMART JSON exceeded 1 MiB") }
             } else if size == 0 && !subprocess.isRunning {
-                guard subprocess.terminationReason == .exit else { throw SentinelError("SMART command interrupted") }
+                guard subprocess.terminationReason == .exit else { throw WritewakeError("SMART command interrupted") }
                 return try SMART.parse(data, exitStatus: Int(subprocess.terminationStatus))
             } else if size < 0 && errno != EAGAIN && errno != EINTR {
-                throw SentinelError("SMART output read failed")
+                throw WritewakeError("SMART output read failed")
             } else {
                 var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
                 if size == 0 { usleep(1000) } else { _ = poll(&descriptor, 1, 25) }
             }
         }
-        throw SentinelError("SMART command timed out")
+        throw WritewakeError("SMART command timed out")
     }
 }

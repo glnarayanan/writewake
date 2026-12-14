@@ -4,7 +4,7 @@ umask 077
 . "$(dirname "$0")/pilot-launch-agent.sh"
 
 [ "$#" -eq 4 ] && [ "$(/usr/bin/id -u)" -ne 0 ] ||
-    pilot_die "Usage: $0 /absolute/ssd-sentinel /approved/absolute/smartctl /fresh/pilot-state /private/stage"
+    pilot_die "Usage: $0 /absolute/writewake /approved/absolute/smartctl /fresh/pilot-state /private/stage"
 case "$1" in /*) ;; *) pilot_die "The release executable must be an absolute path" ;; esac
 [ -x "$1" ] && [ -f "$1" ] || pilot_die "Missing reviewed release executable"
 input_binary=$1
@@ -29,7 +29,7 @@ IFS= read -r bound_state < "$stage/pilot-state"
 /bin/mkdir -p "$stage/releases"
 "$input_binary" pilot-trust --directory --private "$stage/releases" >/dev/null
 draft=$(/usr/bin/mktemp -d "$stage/releases/release.XXXXXXXX")
-program="$draft/ssd-sentinel"
+program="$draft/writewake"
 plist="$draft/$pilot_label.plist"
 # Unpublished directories are harmless even if interrupted. Publish only a complete pair.
 /usr/bin/install -m 700 "$input_binary" "$program"

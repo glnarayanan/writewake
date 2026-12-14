@@ -24,7 +24,6 @@ jobs:
           for script in tools/*.sh; do bash -n "$script"; done
           bin="$(swift build -c release --show-bin-path)"
           bash tools/test-cli.sh "$bin/writewake"
-          "$bin/ssd-sentinel" --version --json | cmp - <("$bin/writewake" --version --json)
       - name: Validate standalone ARM64 archive locally
         if: runner.arch == 'ARM64'
         shell: bash

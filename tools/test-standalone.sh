@@ -28,10 +28,9 @@ work=$(mktemp -d "$root/.build/standalone.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 home="$work/Fixture Home"
 bin="$home/Private Tools"
-state="$home/Library/Application Support/SSD Sentinel"
+state="$home/Library/Application Support/Writewake"
 db="$state/history.sqlite3"
 target="$bin/writewake"
-legacy="$bin/ssd-sentinel"
 mkdir -p "$bin" "$work/temp"
 cd "$home"
 clean() {
@@ -40,15 +39,13 @@ clean() {
 # A new noninteractive shell avoids inherited aliases, functions and command caching.
 locate() { clean /bin/bash --noprofile --norc -c 'command -v "$1"' bash "$1"; }
 check_install() {
-    [[ $(locate writewake) == "$target" && $(locate ssd-sentinel) == "$legacy" ]]
+    [[ $(locate writewake) == "$target" ]]
     [[ $(stat -f '%u:%Lp' "$target") == "$UID:700" && ! -L $target ]]
-    [[ -L $legacy && $(readlink "$legacy") == writewake ]]
     cmp "$1" "$target"
     codesign --verify --strict "$target"
     clean writewake --version --json > "$work/version"
     clean "$1" --version --json | cmp - "$work/version"
     clean writewake --version
-    clean ssd-sentinel --version --json | cmp - "$work/version"
     clean writewake --help > "$work/help"
     clean writewake doctor --help > "$work/installed-doctor"
     clean "$1" doctor --help | cmp - "$work/installed-doctor"
@@ -56,7 +53,6 @@ check_install() {
 }
 # Fail closed on an unexpected target. Copy and verify beside the live filename.
 replace_fixture() {
-    [[ -L $legacy && $(readlink "$legacy") == writewake ]] || return 1
     [[ -f $target && ! -L $target && $(stat -f '%u:%Lp' "$target") == "$UID:700" ]] || return 1
     cmp -s "$1" "$target" || return 1
     local staged
@@ -70,14 +66,14 @@ check_data() {
     [[ $(sqlite3 -bail -readonly "$db" 'PRAGMA quick_check;') == ok ]]
     [[ $(sqlite3 -bail -readonly "$db" "SELECT value FROM metadata WHERE key='diagnostics_paused'") == 1 ]]
     [[ $(ls -A "$state") == history.sqlite3 ]]
-    [[ ! -e "$home/Library/LaunchAgents" && ! -e "$home/Library/Application Support/SSD Sentinel Pilot" ]]
+    [[ ! -e "$home/Library/LaunchAgents" && ! -e "$home/Library/Application Support/Writewake Pilot" ]]
     cmp "$work/unrelated" "$bin/unrelated"
 }
 check_queries() {
     clean writewake export --state "$state" | cmp - "$work/export"
-    clean ssd-sentinel history --state "$state" --json | cmp - "$work/report"
+    clean writewake history --state "$state" --json | cmp - "$work/report"
     clean writewake incidents --state "$state" --json | cmp - "$work/incidents"
-    clean ssd-sentinel top --state "$state" --json | cmp - "$work/top"
+    clean writewake top --state "$state" --json | cmp - "$work/top"
     clean writewake anomalies --state "$state" --json | cmp - "$work/anomalies"
     clean writewake inspect 00000000-0000-4000-8000-000000000002 --state "$state" --json | cmp - "$work/incident"
     check_data
@@ -87,7 +83,6 @@ check_queries() {
 printf 'untouched\n' > "$work/unrelated"
 cp "$work/unrelated" "$bin/unrelated"
 install -m 700 "$previous" "$target"
-ln -s writewake "$legacy"
 check_install "$previous"
 clean writewake --state "$state" --json > "$work/empty"
 [[ ! -e $state ]]
@@ -126,14 +121,8 @@ grep -q '"frames":2' "$work/top"
 grep -q '"observedWriteBytes":"102400000"' "$work/report"
 grep -q '00000000-0000-4000-8000-000000000001' "$work/incidents"
 check_queries
-echo 'PASS private PATH install, both command names and synthetic history'
+echo 'PASS private PATH install and synthetic history'
 if replace_fixture "$candidate" "$previous"; then exit 1; fi
-unlink "$legacy"
-ln -s unrelated "$legacy"
-if replace_fixture "$previous" "$candidate"; then exit 1; fi
-[[ $(readlink "$legacy") == unrelated ]]
-unlink "$legacy"
-ln -s writewake "$legacy"
 mv "$target" "$work/verified"
 ln -s "$work/verified" "$target"
 if replace_fixture "$previous" "$candidate"; then exit 1; fi
@@ -158,18 +147,13 @@ check_install "$candidate"
 check_queries
 echo 'PASS rollback and repeat upgrade'
 # Remove only files the fixture installed. An unrelated command must survive.
-[[ $(readlink "$legacy") == writewake ]]
 cmp "$candidate" "$target"
-unlink "$legacy"
 unlink "$target"
 [[ $(ls -A "$bin") == unrelated ]]
-for name in writewake ssd-sentinel; do
-    if location=$(locate "$name"); then [[ $location != "$bin/"* ]]; fi
-done
+if location=$(locate writewake); then [[ $location != "$bin/"* ]]; fi
 check_data
 echo 'PASS removal, preserved database bytes, configuration and unrelated files'
 install -m 700 "$candidate" "$target"
-ln -s writewake "$legacy"
 check_install "$candidate"
 check_queries
 echo 'PASS reinstall and read-only recovery'

@@ -42,7 +42,7 @@ For a new local history, run these from the same shell. The first sample provide
 "$bin" history --days 7 --json
 ```
 
-The default SQLite state is in `~/Library/Application Support/SSD Sentinel`. Use `--state DIRECTORY` for isolated runs. JSON stores dates as UTC milliseconds since the Unix epoch and large SMART counters as decimal strings. CSV exports a subset of the raw measurement fields. JSON exports measurement history, including source and opaque machine and device identities. Imports preserve checkpoints separately from live observations. SMART JSON import uses the supplied timestamp and requires an explicit device association. The archive and JSON import reader limits input to 32 MB.
+The default SQLite state is in `~/Library/Application Support/Writewake`. Use `--state DIRECTORY` for isolated runs. JSON stores dates as UTC milliseconds since the Unix epoch and large SMART counters as decimal strings. CSV exports a subset of the raw measurement fields. JSON exports measurement history, including source and opaque machine and device identities. Imports preserve checkpoints separately from live observations. SMART JSON import uses the supplied timestamp and requires an explicit device association. The archive and JSON import reader limits input to 32 MB.
 
 The watcher samples native process, block and VM counters every 30 seconds by default, and SMART every five minutes. It supports 15, 30, 60 and 300-second native cadences and configurable SMART sampling. Provisional thresholds for block bursts and sustained activity are separate from SMART write-rate thresholds. The configurable ring keeps approximately fifteen minutes of preceding evidence by default, and the watcher stores compact historical summaries.
 
@@ -64,6 +64,6 @@ Manual live capture requires local sudo authorization. It launches only Apple's 
 
 ## Installation and release status
 
-There is no published installer or Homebrew formula. The temporary `ssd-sentinel` executable shares the same storage and watcher lock. The release executable runs directly from the build directory. For a CLI-only installation, copy it to a private directory on your PATH. Use a private directory and verify that you own the existing command before replacing it. Upgrading the CLI does not update a running agent. Back up existing history before any schema change. Remove only your copied executable to uninstall the standalone CLI. Keep private data separately. See [service installation, upgrade and removal](docs/service.md) for the staged pilot.
+There is no published installer or Homebrew formula. The release executable runs directly from the build directory. For a CLI-only installation, copy it to a private directory on your PATH. Use a private directory and verify that you own the existing command before replacing it. Upgrading the CLI does not update a running agent. Back up existing history before any schema change. Remove only your copied executable to uninstall the standalone CLI. Keep private data separately. See [service installation, upgrade and removal](docs/service.md) for the staged pilot.
 
 Read the [architecture](docs/architecture.md), [security policy](SECURITY.md), [contributor guide](CONTRIBUTING.md) and [MIT license](LICENSE).

@@ -5,7 +5,7 @@ public enum APFS {
     public static func mapping(_ data: Data) throws -> [String: Set<String>] {
         let value = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
         guard let root = value as? [String: Any], let containers = root["Containers"] as? [[String: Any]] else {
-            throw SentinelError("APFS container inventory unavailable or unsupported")
+            throw WritewakeError("APFS container inventory unavailable or unsupported")
         }
         var result: [String: Set<String>] = [:]
         for container in containers {
@@ -36,7 +36,7 @@ public enum APFS {
         let input = output.fileHandleForReading
         defer { try? input.close() }
         let fd = input.fileDescriptor
-        guard fcntl(fd, F_SETFL, O_NONBLOCK) != -1 else { throw SentinelError("Could not read APFS inventory") }
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) != -1 else { throw WritewakeError("Could not read APFS inventory") }
         try process.run()
         defer {
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
@@ -49,20 +49,20 @@ public enum APFS {
             let size = Darwin.read(fd, &chunk, chunk.count)
             if size > 0 {
                 data.append(contentsOf: chunk.prefix(size))
-                guard data.count <= 2_097_152 else { throw SentinelError("APFS inventory exceeded 2 MiB") }
+                guard data.count <= 2_097_152 else { throw WritewakeError("APFS inventory exceeded 2 MiB") }
             } else if size == 0 && !process.isRunning {
                 guard process.terminationReason == .exit, process.terminationStatus == 0 else {
-                    throw SentinelError("DiskManagement APFS inventory unavailable")
+                    throw WritewakeError("DiskManagement APFS inventory unavailable")
                 }
                 return try mapping(data)
             } else if size < 0 && errno != EINTR && errno != EAGAIN {
-                throw SentinelError("APFS inventory read failed")
+                throw WritewakeError("APFS inventory read failed")
             } else {
                 var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
                 if size == 0 { usleep(1000) } else { _ = poll(&descriptor, 1, 25) }
             }
         }
-        throw SentinelError("APFS inventory timed out")
+        throw WritewakeError("APFS inventory timed out")
     }
 
     public static func attaching(_ relationships: [String: Set<String>], to devices: [Device]) -> [Device] {

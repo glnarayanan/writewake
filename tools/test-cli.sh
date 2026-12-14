@@ -91,7 +91,7 @@ grep -q 'block-burst' "$work/human"
 COLUMNS=38 NO_COLOR=1 "$bin" overview --state "$state" > "$work/narrow"
 perl -CSD -ne 'die "bad width/style" if /\e/ || length > 39' "$work/narrow"
 "$bin" --json --state "$state" > "$work/overview"
-printf 'ssd-sentinel-pilot-v1\n' > "$state/.pilot-state"
+printf 'writewake-pilot-v1\n' > "$state/.pilot-state"
 "$bin" pilot-health --state "$state" > "$work/pilot"
 "$bin" overview --json --state "$state" > "$work/managed"
 [[ ! -e $state/watch.lock && ! -e $state/pilot-health.json ]]
@@ -226,7 +226,7 @@ SQL
 "$bin" export --state "$work/reimport" | perl -MJSON::PP -0777 -ne '
     my $rows = decode_json($_)->{measurements};
     die unless @$rows == 2 && $rows->[0]{collectorSession} ne $rows->[1]{collectorSession}
-      && !grep { $_->{source} ne "sentinel-export" } @$rows;
+      && !grep { $_->{source} ne "writewake-export" } @$rows;
 '
 echo 'PASS: session boundary, aggregate volume and archive round trip'
 sqlite3 "$db" 'PRAGMA journal_mode=WAL;'

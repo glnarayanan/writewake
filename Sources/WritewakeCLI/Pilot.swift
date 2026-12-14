@@ -1,6 +1,6 @@
 import Darwin
 import Foundation
-import SentinelCore
+import WritewakeCore
 
 struct PilotState {
     let directory: URL
@@ -9,7 +9,7 @@ struct PilotState {
     init(_ path: String, prepare: Bool = false) throws {
         let url = URL(fileURLWithPath: path, isDirectory: true)
         guard path.hasPrefix("/"), !path.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }) else {
-            throw SentinelError("Pilot state requires an explicit absolute path")
+            throw WritewakeError("Pilot state requires an explicit absolute path")
         }
         let marker = url.appendingPathComponent(".pilot-state")
         if prepare && !FileManager.default.fileExists(atPath: marker.path) {
@@ -20,14 +20,14 @@ struct PilotState {
             }
             _ = try PilotTrust.validate(url.path, directory: true, privateLeaf: true)
             guard try FileManager.default.contentsOfDirectory(atPath: url.path).isEmpty else {
-                throw SentinelError("Pilot preparation requires an empty directory or previously prepared pilot state")
+                throw WritewakeError("Pilot preparation requires an empty directory or previously prepared pilot state")
             }
             let fd = open(marker.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
-            guard fd >= 0 else { throw SentinelError("Cannot reserve pilot state marker") }
+            guard fd >= 0 else { throw WritewakeError("Cannot reserve pilot state marker") }
             defer { close(fd) }
-            let contents = Data("ssd-sentinel-pilot-v1\n".utf8)
+            let contents = Data("writewake-pilot-v1\n".utf8)
             guard contents.withUnsafeBytes({ Darwin.write(fd, $0.baseAddress, $0.count) }) == contents.count else {
-                throw SentinelError("Cannot write pilot state marker")
+                throw WritewakeError("Cannot write pilot state marker")
             }
         }
         let canonical = try PilotTrust.validate(url.path, directory: true, privateLeaf: true)
@@ -35,15 +35,15 @@ struct PilotState {
         healthURL = directory.appendingPathComponent("pilot-health.json")
         let markerPath = directory.appendingPathComponent(".pilot-state").path
         _ = try PilotTrust.validate(markerPath, privateLeaf: true)
-        guard try String(contentsOfFile: markerPath, encoding: .utf8) == "ssd-sentinel-pilot-v1\n" else {
-            throw SentinelError("Unrecognized pilot state marker")
+        guard try String(contentsOfFile: markerPath, encoding: .utf8) == "writewake-pilot-v1\n" else {
+            throw WritewakeError("Unrecognized pilot state marker")
         }
         for name in ["history.sqlite3", "history.sqlite3-journal", "history.sqlite3-wal", "history.sqlite3-shm",
                      "watch.lock", "capture.lock", "pilot-health.json"] {
             let path = directory.appendingPathComponent(name).path
             var info = stat()
             if lstat(path, &info) == 0 { _ = try PilotTrust.validate(path, privateLeaf: true) }
-            else if errno != ENOENT { throw SentinelError("Cannot inspect pilot file " + name) }
+            else if errno != ENOENT { throw WritewakeError("Cannot inspect pilot file " + name) }
         }
     }
 
@@ -52,7 +52,7 @@ struct PilotState {
         let file = try FileHandle(forReadingFrom: healthURL)
         defer { try? file.close() }
         let data = try file.read(upToCount: 8193) ?? Data()
-        guard data.count <= 8192 else { throw SentinelError("Pilot health record is too large") }
+        guard data.count <= 8192 else { throw WritewakeError("Pilot health record is too large") }
         return try JSON.decoder().decode(PilotHealth.self, from: data)
     }
 
@@ -65,10 +65,10 @@ struct PilotState {
         let path = directory.appendingPathComponent("watch.lock").path
         let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         if fd < 0, errno == ENOENT { return false }
-        guard fd >= 0 else { throw SentinelError("Cannot inspect pilot watcher lock") }
+        guard fd >= 0 else { throw WritewakeError("Cannot inspect pilot watcher lock") }
         defer { close(fd) }
         if flock(fd, LOCK_EX | LOCK_NB) == 0 { return false }
-        guard errno == EWOULDBLOCK else { throw SentinelError("Cannot query pilot watcher lock") }
+        guard errno == EWOULDBLOCK else { throw WritewakeError("Cannot query pilot watcher lock") }
         return true
     }
 }
@@ -119,13 +119,13 @@ func pilotCommand(_ command: String, _ args: inout Arguments) throws {
         let privateLeaf = args.flag("--private")
         let resolve = args.flag("--resolve")
         let smartctl = args.flag("--smartctl")
-        guard args.values.count == 1 else { throw SentinelError("Supply one path to pilot-trust") }
+        guard args.values.count == 1 else { throw WritewakeError("Supply one path to pilot-trust") }
         if smartctl { print(try approvedSMART(args.values[0], resolve: resolve)); return }
         print(try PilotTrust.validate(args.values[0], directory: directory, executable: executable,
                                       privateLeaf: privateLeaf, allowLeafSymlink: resolve))
         return
     }
-    guard let path = try args.option("--state") else { throw SentinelError("Supply --state for the pilot") }
+    guard let path = try args.option("--state") else { throw WritewakeError("Supply --state for the pilot") }
     try args.done()
     let state = try PilotState(path, prepare: command == "pilot-prepare")
     if command == "pilot-prepare" { print(state.directory.path); return }
@@ -134,7 +134,7 @@ func pilotCommand(_ command: String, _ args: inout Arguments) throws {
         try withExtendedLifetime(lock) {
             var health = try state.read()
             guard try PilotHealth.bytes(in: state.directory) < PilotPolicy().storageStop else {
-                throw SentinelError("Pilot storage remains above the stop threshold")
+                throw WritewakeError("Pilot storage remains above the stop threshold")
             }
             health.running = false
             health.pausedReason = nil
@@ -180,7 +180,7 @@ func pilotStatus(_ state: PilotState) throws -> PilotStatus {
 func approvedSMART(_ path: String, resolve: Bool = false) throws -> String {
     let executable = try PilotTrust.validate(path, executable: true, allowLeafSymlink: resolve)
     guard URL(fileURLWithPath: executable).lastPathComponent == "smartctl" else {
-        throw SentinelError("Approved SMART executable must resolve to a file named smartctl")
+        throw WritewakeError("Approved SMART executable must resolve to a file named smartctl")
     }
     return executable
 }

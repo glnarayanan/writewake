@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Rename cleanup
+
+- Removed the `ssd-sentinel` executable. Use `writewake`.
+- Moved default history to `~/Library/Application Support/Writewake`. The first run moves an existing `SSD Sentinel` folder there, unless a watcher still holds it or the new folder exists.
+- Renamed the pilot service to `com.writewake.monitor`, its staged executable to `writewake` and its state marker to `writewake-pilot-v1`. Stop an old pilot with `launchctl bootout gui/$(id -u)/org.ssd-sentinel.monitor`, then stage a fresh pilot state.
+- Archive imports now tag checkpoints `writewake-export`. Rows imported earlier keep `sentinel-export`.
+- Renamed the Swift modules to `WritewakeCore` and `WritewakeCLI`.
+
 ### 0.1.0-alpha.5 · Local storage preview
 
 - Use compact SQLite history for a watcher starting with no database. Retain FULL synchronization and the sampling, health and retention schedules.

@@ -1,7 +1,7 @@
 import Foundation
 import CoreFoundation
 
-public struct SentinelError: LocalizedError {
+public struct WritewakeError: LocalizedError {
     public let detail: String
     public init(_ detail: String) { self.detail = detail }
     public var errorDescription: String? { detail }
@@ -23,10 +23,10 @@ public struct SMART: Codable, Equatable {
               let command = root["smartctl"] as? [String: Any],
               let recordedStatus = command["exit_status"] as? Int,
               (0...255).contains(recordedStatus) else {
-            throw SentinelError("Invalid smartctl result")
+            throw WritewakeError("Invalid smartctl result")
         }
         if let exitStatus, exitStatus != recordedStatus {
-            throw SentinelError("smartctl process and JSON exit statuses differ")
+            throw WritewakeError("smartctl process and JSON exit statuses differ")
         }
         let log = root["nvme_smart_health_information_log"] as? [String: Any] ?? [:]
         var counters: [String: String] = [:]

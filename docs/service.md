@@ -1,6 +1,6 @@
 # Experimental user LaunchAgent
 
-The optional agent uses the legacy service name and storage layout so existing installations can retain their state. Keep only one watcher per state directory. The standalone CLI needs no service. Review [security and privacy](../SECURITY.md) before staging.
+The optional agent runs as `com.writewake.monitor`. Keep only one watcher per state directory. The standalone CLI needs no service. Review [security and privacy](../SECURITY.md) before staging.
 
 These are proposed operator commands for review. Wait for explicit approval before any `launchctl bootstrap` or activation. Use a regular account. The pilot has an explicit state directory and SMART executable, 30-second native sampling, native window persistence about once per minute, five-minute SMART sampling, 30-day diagnostic retention and a 100 MB state budget. Automatic diagnostics are disabled. The agent uses the login user's authority and starts no privileged subprocess.
 
@@ -10,20 +10,20 @@ Build from the reviewed repository and specify an approved absolute smartctl pat
 
 ```sh
 swift build -c release
-sentinel="$(swift build -c release --show-bin-path)/ssd-sentinel"
+writewake="$(swift build -c release --show-bin-path)/writewake"
 base="$HOME/Library/Application Support"
-stage="$base/SSD Sentinel Pilot Service"
-state="$base/SSD Sentinel Pilot"
+stage="$base/Writewake Pilot Service"
+state="$base/Writewake Pilot"
 printf 'Approved absolute smartctl executable path: '
 IFS= read -r smartctl
-tools/stage-launch-agent.sh "$sentinel" "$smartctl" "$state" "$stage"
+tools/stage-launch-agent.sh "$writewake" "$smartctl" "$state" "$stage"
 stage="$(cd "$stage" && pwd -P)"
 state="$(cd "$state" && pwd -P)"
-label=org.ssd-sentinel.monitor
+label=com.writewake.monitor
 domain="gui/$(id -u)"
 IFS= read -r selected < "$stage/current"
 plist="$stage/releases/$selected/$label.plist"
-program="$stage/releases/$selected/ssd-sentinel"
+program="$stage/releases/$selected/writewake"
 plutil -lint "$plist"
 plutil -p "$plist"
 "$program" pilot-health --state "$state"
@@ -36,11 +36,11 @@ Group-writable executable paths or ancestors can fail trust checks. If necessary
 ```sh
 # Proposed only. Prepare a copy after approving its source package.
 source_smartctl="$(command -v smartctl)"
-provider_dir="$(mktemp -d "$HOME/Library/Application Support/SSD Sentinel SMART.XXXXXXXX")"
+provider_dir="$(mktemp -d "$HOME/Library/Application Support/Writewake SMART.XXXXXXXX")"
 /usr/bin/install -m 700 "$source_smartctl" "$provider_dir/smartctl"
 /usr/bin/codesign --verify "$provider_dir/smartctl"
 /usr/bin/otool -L "$provider_dir/smartctl"
-"$sentinel" pilot-trust --smartctl "$provider_dir/smartctl"
+"$writewake" pilot-trust --smartctl "$provider_dir/smartctl"
 ```
 
 Supply the printed path at the staging prompt. Do not use this user-owned copy for privileged execution.
@@ -78,7 +78,7 @@ Review [history formats](architecture.md#storage-and-continuity) before changing
 Use the SQLite backup command while stopped if a backup is needed. The destination must be new. Store the verified backup in a private durable location outside the pilot state.
 
 ```sh
-backup="$(mktemp -d "${TMPDIR:-/tmp}/ssd-sentinel-pilot-backup.XXXXXXXX")"
+backup="$(mktemp -d "${TMPDIR:-/tmp}/writewake-pilot-backup.XXXXXXXX")"
 "$program" backup "$backup/history.sqlite3" --state "$state"
 sqlite3 -readonly "$backup/history.sqlite3" 'PRAGMA quick_check;'
 ```
@@ -96,7 +96,7 @@ ls "$stage/releases"
 printf 'Previously reviewed release name: '
 IFS= read -r previous
 plist="$(tools/select-pilot-release.sh "$stage" "$previous")"
-program="$stage/releases/$previous/ssd-sentinel"
+program="$stage/releases/$previous/writewake"
 plutil -lint "$plist"
 plutil -p "$plist"
 # After rollback approval

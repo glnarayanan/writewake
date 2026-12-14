@@ -135,8 +135,8 @@ public struct CollectorResources: Codable {
 
     public static func current(elapsedSeconds: Double, nativeSamples: Int,
                                peakIterationMilliseconds: Double? = nil, peakIterationCPUPercent: Double? = nil) -> Self {
-        var usage = sentinel_usage()
-        let nativeAvailable = sentinel_usage_for_pid(getpid(), &usage) == 0
+        var usage = writewake_usage()
+        let nativeAvailable = writewake_usage_for_pid(getpid(), &usage) == 0
         var process = rusage()
         let processAvailable = getrusage(RUSAGE_SELF, &process) == 0
         var children = rusage()
@@ -190,7 +190,7 @@ public final class NativeSampler {
     }
 
     private var pids = [pid_t](repeating: 0, count: 16_384)
-    private var previous: [Identity: sentinel_usage] = [:]
+    private var previous: [Identity: writewake_usage] = [:]
     private var metadata: [Identity: Metadata] = [:]
     private var previouslyListed: Set<Int32> = []
     private var lastSwapOutPages: UInt64?
@@ -209,22 +209,22 @@ public final class NativeSampler {
         let now = Date()
         let continuous = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
         let awake = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        let count = pids.withUnsafeMutableBufferPointer { sentinel_pids($0.baseAddress, Int32($0.count)) }
+        let count = pids.withUnsafeMutableBufferPointer { writewake_pids($0.baseAddress, Int32($0.count)) }
         let listed = Set(pids.prefix(max(0, min(Int(count), pids.count))).filter { $0 > 0 })
         var coverage = ProcessCoverage()
         coverage.truncated = Int(count) >= pids.count
         if ownershipBreakdown { coverage.readableByOwnership = [:] }
-        var current: [Identity: sentinel_usage] = [:]
+        var current: [Identity: writewake_usage] = [:]
         var currentMetadata: [Identity: Metadata] = [:]
         var rows: [ProcessContribution] = []
         for pid in listed {
             coverage.listed += 1
-            var usage = sentinel_usage()
-            switch sentinel_usage_for_pid(pid, &usage) {
+            var usage = writewake_usage()
+            switch writewake_usage_for_pid(pid, &usage) {
             case 0: coverage.readable += 1
             case EPERM, EACCES:
                 var uid: uid_t = 0
-                if sentinel_process_owner(pid, &uid) != 0 { coverage.deniedUnknownOwner += 1 }
+                if writewake_process_owner(pid, &uid) != 0 { coverage.deniedUnknownOwner += 1 }
                 else if uid == 0 { coverage.deniedSystem += 1 }
                 else if uid == getuid() { coverage.deniedCurrentUser += 1 }
                 else { coverage.deniedOtherUser += 1 }
@@ -361,7 +361,7 @@ public final class NativeSampler {
 
     private static func owner(_ pid: pid_t) -> (uid: uid_t?, category: String?) {
         var uid: uid_t = 0
-        guard sentinel_process_owner(pid, &uid) == 0 else { return (nil, nil) }
+        guard writewake_process_owner(pid, &uid) == 0 else { return (nil, nil) }
         return (uid, uid == 0 ? "system" : uid == getuid() ? "current-user" : "other-user")
     }
 
@@ -371,19 +371,19 @@ public final class NativeSampler {
         var path = [CChar](repeating: 0, count: 4096)
         var name = [CChar](repeating: 0, count: 256)
         // The elevated comparison probe never resolves paths or loads bundle metadata.
-        let pathCount = getuid() == 0 ? 0 : sentinel_process_path(identity.pid, &path, UInt32(path.count))
-        let nameCount = sentinel_process_name(identity.pid, &name, UInt32(name.count))
-        var confirm = sentinel_usage()
-        guard sentinel_usage_for_pid(identity.pid, &confirm) == 0, confirm.start == identity.start else {
+        let pathCount = getuid() == 0 ? 0 : writewake_process_path(identity.pid, &path, UInt32(path.count))
+        let nameCount = writewake_process_name(identity.pid, &name, UInt32(name.count))
+        var confirm = writewake_usage()
+        guard writewake_usage_for_pid(identity.pid, &confirm) == 0, confirm.start == identity.start else {
             return Metadata(name: nil, application: nil)
         }
         func decode(_ buffer: [CChar]) -> String {
             String(decoding: buffer.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
         }
         var parent: pid_t = 0
-        let parentAvailable = sentinel_process_parent(identity.pid, &parent) == 0 && parent > 0
+        let parentAvailable = writewake_process_parent(identity.pid, &parent) == 0 && parent > 0
             && Self.owner(parent).uid == getuid()
-        guard sentinel_usage_for_pid(identity.pid, &confirm) == 0, confirm.start == identity.start,
+        guard writewake_usage_for_pid(identity.pid, &confirm) == 0, confirm.start == identity.start,
               Self.owner(identity.pid).uid == getuid() else { return Metadata(name: nil, application: nil) }
         let executable = pathCount > 0 ? decode(path) : nil
         let app = executable.flatMap(applicationBundle)

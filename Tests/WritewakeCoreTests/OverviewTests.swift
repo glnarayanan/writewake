@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import SentinelCore
+@testable import WritewakeCore
 
 private func withDirectory(_ body: (URL) throws -> Void) throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -12,8 +12,8 @@ private func withDirectory(_ body: (URL) throws -> Void) throws {
 
 @Test func overviewRejectsMissingStateWithoutCreatingAnything() throws {
     try withDirectory { root in
-        #expect(throws: SentinelError.self) { try History(reading: root) }
-        #expect(throws: SentinelError.self) { try History(reading: root.appendingPathComponent("other")) }
+        #expect(throws: WritewakeError.self) { try History(reading: root) }
+        #expect(throws: WritewakeError.self) { try History(reading: root.appendingPathComponent("other")) }
         let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
         #expect(files.isEmpty)
     }
@@ -44,7 +44,7 @@ private func withDirectory(_ body: (URL) throws -> Void) throws {
         #expect(report.observedWriteBytes == "153600000")
         #expect(report.intervals.count == 1)
         #expect(try reader.recentAnomalies(since: since).map(\.disposition) == ["fixture"])
-        #expect(throws: SentinelError.self) { try reader.append([sample(0)]) }
+        #expect(throws: WritewakeError.self) { try reader.append([sample(0)]) }
         #expect(try history.read().count == 5)
     }
 }
@@ -77,7 +77,7 @@ private func withDirectory(_ body: (URL) throws -> Void) throws {
         for suffix in ["-journal", "-wal", "-shm"] {
             let file = root.appendingPathComponent("history.sqlite3" + suffix)
             try Data("fixture".utf8).write(to: file)
-            #expect(throws: SentinelError.self) { try History.existing(in: root) }
+            #expect(throws: WritewakeError.self) { try History.existing(in: root) }
             #expect(try Data(contentsOf: file) == Data("fixture".utf8))
             try FileManager.default.removeItem(at: file)
         }
@@ -91,16 +91,16 @@ private func withDirectory(_ body: (URL) throws -> Void) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: false)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
-        #expect(throws: SentinelError.self) { try History.existing(in: directory) }
+        #expect(throws: WritewakeError.self) { try History.existing(in: directory) }
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         try fm.createSymbolicLink(at: link, withDestinationURL: directory)
-        #expect(throws: SentinelError.self) { try History.existing(in: link) }
+        #expect(throws: WritewakeError.self) { try History.existing(in: link) }
         let db = directory.appendingPathComponent("history.sqlite3")
         try fm.createSymbolicLink(at: db, withDestinationURL: root.appendingPathComponent("missing"))
-        #expect(throws: SentinelError.self) { try History.existing(in: directory) }
+        #expect(throws: WritewakeError.self) { try History.existing(in: directory) }
         try fm.removeItem(at: db)
         try Data().write(to: db)
-        #expect(throws: SentinelError.self) { try History.existing(in: directory) }
+        #expect(throws: WritewakeError.self) { try History.existing(in: directory) }
         #expect(try Data(contentsOf: db).isEmpty)
     }
 }
@@ -112,7 +112,7 @@ private func withDirectory(_ body: (URL) throws -> Void) throws {
         let reader = try #require(opened)
         #expect(reader.salt == source.salt && reader.machine == source.machine)
         #expect(try reader.integrity())
-        #expect(throws: SentinelError.self) { try reader.setDiagnosticsPaused(true) }
+        #expect(throws: WritewakeError.self) { try reader.setDiagnosticsPaused(true) }
         let device = Device(id: "test", bsdName: "disk8", model: "Synthetic", capacity: nil,
                             firmware: nil, transport: nil, internalDrive: true, solidState: true,
                             smartCapable: true, registryGeneration: nil, block: nil, relatedMedia: [])
@@ -130,8 +130,8 @@ private func withDirectory(_ body: (URL) throws -> Void) throws {
             let recovery = URL(fileURLWithPath: db.path + suffix)
             let bytes = Data("fixture".utf8)
             try bytes.write(to: recovery)
-            #expect(throws: SentinelError.self) { try History(directory: root) }
-            #expect(throws: SentinelError.self) { try source.backup(to: db) }
+            #expect(throws: WritewakeError.self) { try History(directory: root) }
+            #expect(throws: WritewakeError.self) { try source.backup(to: db) }
             #expect(!FileManager.default.fileExists(atPath: db.path))
             #expect(try Data(contentsOf: recovery) == bytes)
             try FileManager.default.removeItem(at: recovery)

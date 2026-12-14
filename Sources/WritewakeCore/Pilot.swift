@@ -7,26 +7,26 @@ public enum PilotTrust {
         guard getuid() != 0, getuid() == geteuid(), path.hasPrefix("/"),
               !path.contains(where: { $0.isNewline || $0 == "\0" }),
               !path.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }) else {
-            throw SentinelError("Pilot trust checks require a regular user and an absolute path without traversal")
+            throw WritewakeError("Pilot trust checks require a regular user and an absolute path without traversal")
         }
         func check(_ name: String, leaf: Bool) throws {
             var info = stat()
             guard lstat(name, &info) == 0, info.st_uid == 0 || info.st_uid == getuid(),
                   info.st_mode & S_IFMT == (leaf && !directory ? S_IFREG : S_IFDIR) else {
-                throw SentinelError("Invalid pilot path type or owner: " + name)
+                throw WritewakeError("Invalid pilot path type or owner: " + name)
             }
             let sticky = !leaf && info.st_uid == 0 && info.st_mode & S_ISVTX != 0
             guard info.st_mode & 0o022 == 0 || sticky else {
-                throw SentinelError("Pilot path is writable by group or others: " + name)
+                throw WritewakeError("Pilot path is writable by group or others: " + name)
             }
             if leaf && privateLeaf {
                 guard info.st_uid == getuid(), info.st_mode & 0o077 == 0 else {
-                    throw SentinelError("Pilot path must be private and user-owned: " + name)
+                    throw WritewakeError("Pilot path must be private and user-owned: " + name)
                 }
             }
             if leaf && !directory {
                 guard info.st_nlink == 1, info.st_mode & (S_ISUID | S_ISGID) == 0 else {
-                    throw SentinelError("Pilot file has unsafe links or set-ID permissions: " + name)
+                    throw WritewakeError("Pilot file has unsafe links or set-ID permissions: " + name)
                 }
             }
             try checkACL(name)
@@ -39,16 +39,16 @@ public enum PilotTrust {
                 while acl_get_entry(acl, position, &entry) == 0 {
                     var tag = acl_tag_t(rawValue: 0)
                     guard let entry, acl_get_tag_type(entry, &tag) == 0, tag == ACL_EXTENDED_DENY else {
-                        throw SentinelError("Pilot path has a granting or unrecognized ACL: " + name)
+                        throw WritewakeError("Pilot path has a granting or unrecognized ACL: " + name)
                     }
                     position = Int32(ACL_NEXT_ENTRY.rawValue)
                 }
             } else if errno != ENOENT && errno != ENOTSUP {
-                throw SentinelError("Cannot inspect pilot ACL: " + name)
+                throw WritewakeError("Cannot inspect pilot ACL: " + name)
             }
         }
         func resolve(_ parts: [String], base: [String], hops: Int) throws -> [String] {
-            guard hops <= 32 else { throw SentinelError("Too many links in pilot path") }
+            guard hops <= 32 else { throw WritewakeError("Too many links in pilot path") }
             var resolved = base
             for (index, part) in parts.enumerated() {
                 if part == "." { continue }
@@ -56,10 +56,10 @@ public enum PilotTrust {
                 let current = "/" + (resolved + [part]).joined(separator: "/")
                 let last = index == parts.count - 1
                 var info = stat()
-                guard lstat(current, &info) == 0 else { throw SentinelError("Missing pilot path: " + current) }
+                guard lstat(current, &info) == 0 else { throw WritewakeError("Missing pilot path: " + current) }
                 if info.st_mode & S_IFMT == S_IFLNK {
                     guard (!last || allowLeafSymlink || hops > 0), info.st_uid == 0 || info.st_uid == getuid() else {
-                        throw SentinelError("Unapproved pilot symlink: " + current)
+                        throw WritewakeError("Unapproved pilot symlink: " + current)
                     }
                     try checkACL(current)
                     let target = try FileManager.default.destinationOfSymbolicLink(atPath: current)
@@ -73,18 +73,18 @@ public enum PilotTrust {
             return resolved
         }
         let parts = path.split(separator: "/").map(String.init)
-        guard !parts.isEmpty else { throw SentinelError("Pilot path cannot be the root directory") }
+        guard !parts.isEmpty else { throw WritewakeError("Pilot path cannot be the root directory") }
         try check("/", leaf: false)
         let resolved = "/" + (try resolve(parts, base: [], hops: 0)).joined(separator: "/")
         // A symlink in an ancestor does not authorize a symlink at the original leaf.
         if !allowLeafSymlink {
             var info = stat()
             guard lstat(path, &info) == 0, info.st_mode & S_IFMT != S_IFLNK else {
-                throw SentinelError("Unapproved pilot leaf symlink: " + path)
+                throw WritewakeError("Unapproved pilot leaf symlink: " + path)
             }
         }
         try check(resolved, leaf: true)
-        if executable && access(resolved, X_OK) != 0 { throw SentinelError("Pilot executable is not executable: " + path) }
+        if executable && access(resolved, X_OK) != 0 { throw WritewakeError("Pilot executable is not executable: " + path) }
         return resolved
     }
 }
@@ -220,7 +220,7 @@ public struct PilotHealth: Codable {
         var scanError: Error?
         guard let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [],
                     errorHandler: { _, error in scanError = error; return false }) else {
-            throw SentinelError("Could not enumerate pilot storage")
+            throw WritewakeError("Could not enumerate pilot storage")
         }
         var total: UInt64 = 0
         var count = 0
@@ -229,7 +229,7 @@ public struct PilotHealth: Codable {
             var info = stat()
             count += 1
             guard count <= 4096, lstat(url.path, &info) == 0 else {
-                throw SentinelError("Pilot storage inventory exceeded its bound or could not be read")
+                throw WritewakeError("Pilot storage inventory exceeded its bound or could not be read")
             }
             if info.st_mode & S_IFMT == S_IFLNK { files.skipDescendants() }
             let bytes = max(UInt64(max(0, info.st_size)), UInt64(max(0, info.st_blocks)) * 512)

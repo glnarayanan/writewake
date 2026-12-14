@@ -3,15 +3,15 @@
 #include <libproc.h>
 #include <sys/resource.h>
 
-int sentinel_pids(pid_t *pids, int capacity) {
+int writewake_pids(pid_t *pids, int capacity) {
     return proc_listallpids(pids, capacity * (int)sizeof(*pids));
 }
 
-int sentinel_usage_for_pid(pid_t pid, sentinel_usage *usage) {
+int writewake_usage_for_pid(pid_t pid, writewake_usage *usage) {
     struct rusage_info_v2 value;
     if (proc_pid_rusage(pid, RUSAGE_INFO_V2, (rusage_info_t *)&value) != 0)
         return errno;
-    *usage = (sentinel_usage){
+    *usage = (writewake_usage){
         value.ri_proc_start_abstime, value.ri_diskio_bytesread,
         value.ri_diskio_byteswritten, value.ri_resident_size, value.ri_phys_footprint,
         value.ri_pkg_idle_wkups, value.ri_interrupt_wkups
@@ -19,7 +19,7 @@ int sentinel_usage_for_pid(pid_t pid, sentinel_usage *usage) {
     return 0;
 }
 
-int sentinel_process_owner(pid_t pid, uid_t *uid) {
+int writewake_process_owner(pid_t pid, uid_t *uid) {
     struct proc_bsdshortinfo info;
     int count = proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof(info));
     if (count != sizeof(info)) return -1;
@@ -27,15 +27,15 @@ int sentinel_process_owner(pid_t pid, uid_t *uid) {
     return 0;
 }
 
-int sentinel_process_path(pid_t pid, char *path, uint32_t size) {
+int writewake_process_path(pid_t pid, char *path, uint32_t size) {
     return proc_pidpath(pid, path, size);
 }
 
-int sentinel_process_name(pid_t pid, char *name, uint32_t size) {
+int writewake_process_name(pid_t pid, char *name, uint32_t size) {
     return proc_name(pid, name, size);
 }
 
-int sentinel_process_parent(pid_t pid, pid_t *parent) {
+int writewake_process_parent(pid_t pid, pid_t *parent) {
     struct proc_bsdshortinfo info;
     int count = proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof(info));
     if (count != sizeof(info)) return -1;

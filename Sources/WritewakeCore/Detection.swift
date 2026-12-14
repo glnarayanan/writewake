@@ -16,7 +16,7 @@ public struct DetectionPolicy {
                 smartRate: Double = 20e9 / 3600) throws {
         guard [blockRate, sustainedRate, smartRate].allSatisfy({ $0.isFinite && $0 > 0 }),
               blockMinimumBytes > 0, (2...60).contains(sustainedCount) else {
-            throw SentinelError("Detection thresholds must be positive and sustained count must be 2–60")
+            throw WritewakeError("Detection thresholds must be positive and sustained count must be 2–60")
         }
         self.blockRate = blockRate
         self.blockMinimumBytes = blockMinimumBytes

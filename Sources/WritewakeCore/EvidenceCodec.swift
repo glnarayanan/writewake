@@ -44,13 +44,13 @@ enum EvidenceCodec {
             frames: fields.frames, start: fields.start, end: fields.end,
             collectorSession: fields.collectorSession, reason: fields.reason)
         let data = try JSON.encoder().encode(envelope)
-        guard data.starts(with: marker) else { throw SentinelError("Unexpected evidence encoding") }
+        guard data.starts(with: marker) else { throw WritewakeError("Unexpected evidence encoding") }
         return data.count < raw.count ? data : raw
     }
 
     static func unpack(_ data: Data) throws -> Data {
         guard data.starts(with: marker) else { return data }
-        let invalid = SentinelError("Invalid compact evidence. Verify the history backup.")
+        let invalid = WritewakeError("Invalid compact evidence. Verify the history backup.")
         guard data.count <= limit else { throw invalid }
         let row = try JSON.decoder().decode(Envelope.self, from: data)
         guard row._ww == 1, (512...limit).contains(row.length), !row.packed.isEmpty,

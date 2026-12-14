@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import SentinelCore
+@testable import WritewakeCore
 
 private func attempt(_ seconds: UInt64, _ units: Int?, boot: String = "boot",
                      awake: UInt64? = nil, device: String = "disk", error: Bool = false) -> StorageSample {
@@ -106,7 +106,7 @@ private func attempt(_ seconds: UInt64, _ units: Int?, boot: String = "boot",
     #expect(archive.measurements[1].smart?.counters["data_units_written"] == nil)
     #expect(archive.measurements[1].smart?.counters["host_writes"] == "300")
     var imports = archive.measurements
-    for index in imports.indices { imports[index].source = "sentinel-export" }
+    for index in imports.indices { imports[index].source = "writewake-export" }
     #expect(try history.append(imports) == 3)
     #expect(try history.append(imports) == 0)
     let report = try #require(Reports.summarize(history.read()).first)
