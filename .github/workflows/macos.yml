@@ -30,7 +30,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash tools/package-local.sh 0.1.0-alpha.4 | tee "$RUNNER_TEMP/package.log"
+          bash tools/package-local.sh 0.1.0-alpha.5 | tee "$RUNNER_TEMP/package.log"
           output=$(sed -n 's/^Output: //p' "$RUNNER_TEMP/package.log")
           shasum -a 256 -c "$output/inputs.sha256"
           bash tools/test-cli.sh "$output/extracted/writewake"

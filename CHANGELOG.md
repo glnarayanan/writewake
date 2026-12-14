@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### 0.1.0-alpha.5 · Local storage preview
+
+- Use compact SQLite history for a watcher starting with no database. Retain FULL synchronization and the sampling, health and retention schedules.
+- Preserve existing schema 5 histories in place. Add explicit forward and reverse conversions on backup copies. Read [storage guidance](docs/architecture.md#storage-and-continuity) before trying the preview.
+- Allow stable concurrent snapshots in compact mode. Fail early on conflicting local rollback handles and apply backpressure when a reader blocks WAL recycling.
+- Extend quota, recovery, snapshot and JSON compatibility checks. Sustained validation remains pending.
+
 ### 0.1.0-alpha.4 · Local candidate
 
 - Exclude detected watcher boundaries from SMART rates, peaks and anomaly decisions. Preserve cumulative device evidence and session tags on export and reimport.
