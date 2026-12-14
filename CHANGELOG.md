@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4 · Upgrade check fix
+
+- The upgrade check compares the executable's device and inode as signed values. 0.1.3 converted the device number to an unsigned value, which would crash on a negative device ID. macOS internal disks use positive IDs, so 0.1.3 works in practice.
+
+Upgrade with `brew update && brew upgrade writewake`. From 0.1.3 on, the service restarts itself after an upgrade.
+
 ## 0.1.3 · Restart the service on upgrade
 
 - The Homebrew service now restarts itself after `brew upgrade`. The watcher checks its executable every sampling interval. When the file changes, it commits its samples and exits with status 75, and launchd starts the new version.
