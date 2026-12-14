@@ -93,4 +93,4 @@ Use --json where shown by help. Standard output contains the requested JSON valu
 
 Dates encode as Unix epoch milliseconds. Large SMART counters and exact byte totals use decimal strings. Optional fields can be absent. Do not convert missing values to zero. Keep raw output private.
 
-Successful commands normally exit 0. Usage and storage errors exit 1. Sample exits 2 after a stored attempt with no NVMe counters. Capture exits 2 for an unusable outcome, 3 for partial evidence and 130 on cancellation. A known managed-pilot configuration or safety failure can deliberately exit 0 to prevent a launchd restart loop. Always inspect pilot health for that case.
+Successful commands normally exit 0. Usage and storage errors exit 1. Sample exits 2 after a stored attempt with no NVMe counters. Capture exits 2 for an unusable outcome, 3 for partial evidence and 130 on cancellation. `watch --launchd` exits 0 on any failure to prevent a launchd restart loop. Always inspect pilot health for that case. Outside `--pilot`, it exits 75 after its executable is replaced, so launchd starts the new version.

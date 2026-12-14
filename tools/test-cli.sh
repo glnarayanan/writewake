@@ -271,3 +271,21 @@ for _ in 1 2 3; do
     find "$pilot" -print | LC_ALL=C sort | cmp - "$work/files"
 done
 echo 'PASS: private checkpoint replacement, failed save, unchanged prior bytes and recovery'
+
+# Homebrew service mode: errors exit 0 (no launchd loop); a replaced executable exits 75 (launchd restarts it).
+result=0
+"$bin" watch --launchd --interval 0 --state "$work/service" > /dev/null 2>&1 || result=$?
+[[ $result == 0 ]]
+cp "$bin" "$work/ww"
+"$work/ww" watch --launchd --quiet --interval 15 --state "$work/service" 2> "$work/service.err" &
+watcher=$!
+(sleep 60; kill "$watcher" 2> /dev/null) &
+guard=$!
+sleep 3
+cp "$bin" "$work/ww.new" && mv -f "$work/ww.new" "$work/ww"
+result=0
+wait "$watcher" || result=$?
+kill "$guard" 2> /dev/null || true
+[[ $result == 75 ]] || { cat "$work/service.err" >&2; exit 1; }
+grep -q 'executable replaced' "$work/service.err"
+echo 'PASS: service mode exits 0 on errors and 75 after an upgrade'

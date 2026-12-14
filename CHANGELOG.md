@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3 · Restart the service on upgrade
+
+- The Homebrew service now restarts itself after `brew upgrade`. The watcher checks its executable every sampling interval. When the file changes, it commits its samples and exits with status 75, and launchd starts the new version.
+- `watch --launchd` now works without `--pilot`. Under it, failures exit 0, so launchd does not restart a watcher that refused to run.
+
+Upgrade with `brew update && brew upgrade writewake`, then run `brew services restart writewake` once to load the new service definition. Later upgrades need no restart.
+
 ## 0.1.2 · Lowercase history folder
 
 - Default history is now `~/Library/Application Support/writewake`. The first run renames an existing `Writewake` folder, unless a watcher still holds it. Until then, case-insensitive volumes (the macOS default) keep using the old folder.

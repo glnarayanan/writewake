@@ -54,8 +54,7 @@ path=Formula/writewake.rb
 bump_formula() {
     local blob
     blob=$(gh api "repos/$tap/contents/$path" --jq .sha) &&
-    gh api -H "Accept: application/vnd.github.raw" "repos/$tap/contents/$path" |
-        sed -E -e "s|^  url \".*\"$|  url \"$url\"|" -e "s|^  sha256 \".*\"$|  sha256 \"$sha\"|" > "$formula" &&
+    grep -v '^# ' tools/homebrew-formula.rb | sed -e "s|@URL@|$url|" -e "s|@SHA256@|$sha|" > "$formula" &&
     grep -qxF "  url \"$url\"" "$formula" && grep -qxF "  sha256 \"$sha\"" "$formula" &&
     gh api -X PUT "repos/$tap/contents/$path" -f message="writewake $version" \
         -f content="$(base64 < "$formula" | tr -d '\n')" -f sha="$blob" --jq .commit.html_url

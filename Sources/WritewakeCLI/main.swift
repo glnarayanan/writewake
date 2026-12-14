@@ -299,7 +299,6 @@ private func run() throws {
     }
     let pilot = command == "watch" && args.flag("--pilot")
     let managed = command == "watch" && args.flag("--launchd")
-    guard !managed || pilot else { throw WritewakeError("--launchd requires --pilot") }
     let explicitProvider = command == "watch" ? try args.option("--smartctl") : nil
     let known = ["doctor", "devices", "sample", "status", "report", "import", "export", "watch", "anomalies", "processes", "incidents", "inspect", "capture", "pause", "resume", "prune", "backup"]
     guard known.contains(command) else { throw WritewakeError("Unknown command: " + command) }
@@ -582,7 +581,8 @@ private func run() throws {
             let result = try watch(history, state: state, cadence: cadence, smartCadence: smartCadence, historySeconds: historyMinutes * 60,
                       count: count, runtime: runtime, detection: detection, capturePolicy: capturePolicy, automatic: automatic,
                       cancellation: signals.cancellation, json: json, quiet: quiet,
-                      providerOverride: provider, pilot: session)
+                      providerOverride: provider, pilot: session,
+                      executable: managed && !pilot ? CommandLine.arguments[0] : nil)
             if let reason = session?.health.pausedReason { throw WritewakeError(reason) }
             return result
         }
@@ -592,6 +592,11 @@ private func run() throws {
                                                       peakIterationMilliseconds: outcome.peakMilliseconds,
                                                       peakIterationCPUPercent: outcome.peakCPUPercent)
             FileHandle.standardError.write(try JSON.encoder().encode(resource) + Data([10]))
+        }
+        if outcome.replaced {
+            // launchd restarts unsuccessful exits, which starts the new executable.
+            FileHandle.standardError.write(Data("writewake: executable replaced, restarting\n".utf8))
+            exit(75)
         }
     default: throw WritewakeError("Unsupported command")
     }
@@ -609,6 +614,6 @@ do {
     let topic = CommandLine.arguments.dropFirst().first.flatMap { Guide.entries[$0] == nil ? nil : $0 + " " } ?? ""
     let message = "writewake: " + Terminal.safe(error.localizedDescription) + "\nTry writewake " + topic + "--help\n"
     FileHandle.standardError.write(Data(message.utf8))
-    // launchd retries unsuccessful exits. Pilot configuration and safety failures require operator review.
-    exit(CommandLine.arguments.dropFirst().first == "watch" && CommandLine.arguments.contains("--pilot") && CommandLine.arguments.contains("--launchd") ? 0 : 1)
+    // launchd retries unsuccessful exits. Configuration and safety failures require operator review.
+    exit(CommandLine.arguments.dropFirst().first == "watch" && CommandLine.arguments.contains("--launchd") ? 0 : 1)
 }
