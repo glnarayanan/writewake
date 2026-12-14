@@ -1,6 +1,6 @@
 import Darwin
 import Foundation
-import SentinelCore
+import WritewakeCore
 
 enum Terminal {
     static let version = "0.1.0-dev"
@@ -116,7 +116,7 @@ enum Guide {
                 return
             }
             if let entry = entries[topic] { try emit([topic: entry]); return }
-            throw SentinelError("Unknown help topic. Try writewake --help.")
+            throw WritewakeError("Unknown help topic. Try writewake --help.")
         }
         guard let topic else {
             Terminal.heading("writewake  \(Terminal.version)")
@@ -151,7 +151,7 @@ enum Guide {
             Terminal.line("This command changes nothing.")
             return
         }
-        guard let entry = entries[topic] else { throw SentinelError("Unknown help topic '\(topic)'. Try writewake --help.") }
+        guard let entry = entries[topic] else { throw WritewakeError("Unknown help topic '\(topic)'. Try writewake --help.") }
         Terminal.heading("writewake \(topic)")
         Terminal.line(entry.description)
         Terminal.line("Usage  writewake \(topic) \(entry.usage)")
@@ -161,7 +161,7 @@ enum Guide {
             Terminal.line("Pilot only  --pilot --state DIRECTORY --smartctl PATH. See docs/service.md.")
         }
         if !topic.hasPrefix("pilot-") && !["version", "trace-summary", "process-probe"].contains(topic) {
-            Terminal.line("State  --state DIRECTORY  (default ~/Library/Application Support/SSD Sentinel)")
+            Terminal.line("State  --state DIRECTORY  (default ~/Library/Application Support/Writewake)")
             if !["doctor", "devices"].contains(topic) && !queries.contains(aliases[topic] ?? topic) { Terminal.line("Storage  --budget-mb N  (default 100)") }
         }
         let example = entry.example.isEmpty && !entry.usage.hasPrefix("[") ? entry.usage : entry.example

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import SentinelCore
+@testable import WritewakeCore
 
 private func smart(_ written: String, exit: Int = 4) throws -> SMART {
     try SMART.parse(Data("""
@@ -29,7 +29,7 @@ private func row(_ smart: SMART?, time: Double, ns: UInt64? = nil, boot: String?
     #expect(value.counters["temperature"] == "-1")
     #expect(value.counters["power_cycles"] == nil)
     #expect(value.warnings.count == 2)
-    #expect(throws: SentinelError.self) {
+    #expect(throws: WritewakeError.self) {
         try SMART.parse(Data(#"{"smartctl":{"exit_status":4}}"#.utf8), exitStatus: 0)
     }
 }
@@ -78,7 +78,7 @@ private func row(_ smart: SMART?, time: Double, ns: UInt64? = nil, boot: String?
         row(nil, time: 400, ns: 301_000_000_000),
         row(try smart("1600"), time: 700, ns: 601_000_000_000),
         row(nil, time: 1000, ns: 901_000_000_000),
-        row(try smart("100000"), time: 1001, machine: "another Mac", source: "sentinel-export")
+        row(try smart("100000"), time: 1001, machine: "another Mac", source: "writewake-export")
     ]
     let reports = Reports.summarize(example)
     let live = try #require(reports.first(where: { $0.machine == "fixture-machine" }))
@@ -97,7 +97,7 @@ private func row(_ smart: SMART?, time: Double, ns: UInt64? = nil, boot: String?
     let first = row(try smart("1"), time: 1)
     #expect(try history.append([first, first]) == 1)
     let conflict = row(try smart("2"), time: 1)
-    #expect(throws: SentinelError.self) {
+    #expect(throws: WritewakeError.self) {
         try history.append([row(try smart("20"), time: 5), conflict])
     }
     #expect(try history.read().count == 1)
@@ -116,7 +116,7 @@ private func row(_ smart: SMART?, time: Double, ns: UInt64? = nil, boot: String?
                                             attributes: [.posixPermissions: 0o700])
     let db = directory.appendingPathComponent("history.sqlite3")
     try FileManager.default.createSymbolicLink(at: db, withDestinationURL: URL(fileURLWithPath: "/dev/null"))
-    #expect(throws: SentinelError.self) { try History(directory: directory) }
+    #expect(throws: WritewakeError.self) { try History(directory: directory) }
 }
 
 @Test func traceAggregationPreservesOperationAndCoverage() throws {

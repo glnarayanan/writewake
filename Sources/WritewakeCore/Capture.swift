@@ -10,7 +10,7 @@ public struct CapturePolicy {
     public init(duration: Int = 60, cooldown: Int = 900, dailyLimit: Int = 10,
                 suppressOnBattery: Bool = false) throws {
         guard (1...300).contains(duration), (0...86400).contains(cooldown), (1...100).contains(dailyLimit) else {
-            throw SentinelError("Capture duration must be 1–300 seconds, cooldown 0–86400, and limit 1–100")
+            throw WritewakeError("Capture duration must be 1–300 seconds, cooldown 0–86400, and limit 1–100")
         }
         self.duration = duration
         self.cooldown = cooldown
@@ -269,14 +269,14 @@ public enum TraceCapture {
     static let tracer = "/usr/bin/fs_usage"
 
     static func arguments(duration: Int) throws -> [String] {
-        guard (1...300).contains(duration) else { throw SentinelError("Invalid capture duration") }
+        guard (1...300).contains(duration) else { throw WritewakeError("Invalid capture duration") }
         return ["-n", "--", tracer, "-w", "-f", "diskio", "-t", String(duration)]
     }
 
     public static func run(duration: Int, devices: Set<String>, cancellation: CaptureCancellation) throws -> TraceRun {
         guard getuid() == geteuid(), getuid() != 0,
               trusted(sudo), trusted(tracer) else {
-            throw SentinelError("Capture requires a regular user and root-owned system executables")
+            throw WritewakeError("Capture requires a regular user and root-owned system executables")
         }
         return try collect(executable: sudo, arguments: arguments(duration: duration), devices: devices,
                            deadlineSeconds: Double(duration) + 5, cancellation: cancellation)
@@ -304,10 +304,10 @@ public enum TraceCapture {
         let errorFD = errors.fileHandleForReading.fileDescriptor
         defer { try? errors.fileHandleForReading.close() }
         guard fcntl(errorFD, F_SETFL, O_NONBLOCK) != -1 else {
-            throw SentinelError("Could not configure trace error pipe")
+            throw WritewakeError("Could not configure trace error pipe")
         }
         let fd = input.fileDescriptor
-        guard fcntl(fd, F_SETFL, O_NONBLOCK) != -1 else { throw SentinelError("Could not configure trace pipe") }
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) != -1 else { throw WritewakeError("Could not configure trace pipe") }
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         process.environment = ["PATH": "/usr/bin:/bin", "LC_ALL": "C"]
@@ -349,7 +349,7 @@ public enum TraceCapture {
         let fd = STDIN_FILENO
         let flags = fcntl(fd, F_GETFL)
         guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) != -1 else {
-            throw SentinelError("Could not configure trace input")
+            throw WritewakeError("Could not configure trace input")
         }
         defer { _ = fcntl(fd, F_SETFL, flags) }
         return read(fd: fd, started: Date(), deadline: .now.advanced(by: .seconds(duration + 5)),

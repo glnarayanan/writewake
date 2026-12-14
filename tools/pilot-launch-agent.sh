@@ -1,5 +1,5 @@
 # Shared helpers. The callers run as a regular user.
-pilot_label=org.ssd-sentinel.monitor
+pilot_label=com.writewake.monitor
 pilot_domain="gui/$(/usr/bin/id -u)"
 pilot_die() { printf '%s\n' "$*" >&2; exit 2; }
 
@@ -39,7 +39,7 @@ pilot_pair() {
     pilot_release_name "$2" || pilot_die "Invalid staged release name"
     release="$1/releases/$2"
     plist="$release/$pilot_label.plist"
-    program="$release/ssd-sentinel"
+    program="$release/writewake"
     [ -d "$release" ] && [ ! -L "$release" ] && [ -f "$release/ready" ] && [ ! -L "$release/ready" ] && [ ! -L "$program" ] && [ ! -L "$plist" ] &&
         [ -x "$program" ] && [ -f "$plist" ] || pilot_die "Incomplete staged release"
     [ "$(/usr/bin/stat -f '%u:%Lp' "$release")" = "$(/usr/bin/id -u):700" ] &&

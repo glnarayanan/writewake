@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import CSQLite
-@testable import SentinelCore
+@testable import WritewakeCore
 
 @Test func compactEvidencePreservesBytesAndRejectsCorruptMetadata() throws {
     let raw = Data(("""
@@ -45,7 +45,7 @@ private func sample(_ i: Int) -> StorageSample {
         try writer.append([sample(2)])
         #expect(try reader.read().count == 1)
         #expect(try History(reading: dir).read().count == 2)
-        #expect(throws: SentinelError.self) { try reader.append([sample(3)]) }
+        #expect(throws: WritewakeError.self) { try reader.append([sample(3)]) }
     }
     #expect(try History(reading: dir).read().count == 2)
     let reopened = try History(directory: dir)
@@ -60,7 +60,7 @@ private func sample(_ i: Int) -> StorageSample {
     try writer.append([sample(1)])
     do {
         let reader = try History(reading: dir)
-        #expect(throws: SentinelError.self) { try writer.append([sample(2)]) }
+        #expect(throws: WritewakeError.self) { try writer.append([sample(2)]) }
         #expect(try reader.read().count == 1)
     }
     try writer.append([sample(2)])
@@ -103,11 +103,11 @@ private func sample(_ i: Int) -> StorageSample {
     }
     let shm = dir.appendingPathComponent("history.sqlite3-shm")
     try fm.moveItem(at: shm, to: dir.appendingPathComponent("saved"))
-    #expect(throws: SentinelError.self) { try History(reading: dir) }
+    #expect(throws: WritewakeError.self) { try History(reading: dir) }
     #expect(!fm.fileExists(atPath: shm.path))
     try fm.createSymbolicLink(atPath: shm.path, withDestinationPath: "saved")
-    #expect(throws: SentinelError.self) { try History(reading: dir) }
-    #expect(throws: SentinelError.self) { try History(directory: dir) }
+    #expect(throws: WritewakeError.self) { try History(reading: dir) }
+    #expect(throws: WritewakeError.self) { try History(directory: dir) }
 }
 
 @Test func compactOversizedBatchRollsBackAndRecovers() throws {
@@ -115,7 +115,7 @@ private func sample(_ i: Int) -> StorageSample {
     defer { try? FileManager.default.removeItem(at: dir) }
     let writer = try History(directory: dir, storageBudgetBytes: 1_000_000, compactIfNew: true)
     try writer.append([sample(0)])
-    #expect(throws: SentinelError.self) { try writer.append((1...400).map(sample)) }
+    #expect(throws: WritewakeError.self) { try writer.append((1...400).map(sample)) }
     #expect(try writer.read().count == 1)
     try writer.append([sample(401)])
     #expect(try writer.read().count == 2)

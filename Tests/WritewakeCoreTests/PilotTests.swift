@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import SentinelCore
+@testable import WritewakeCore
 
 private func clock(_ awake: Double, _ elapsed: Double, boot: String? = "test") -> PilotClock {
     PilotClock(boot: boot, awake: awake, wall: Date(timeIntervalSince1970: elapsed), continuous: elapsed)
@@ -77,11 +77,11 @@ private func clock(_ awake: Double, _ elapsed: Double, boot: String? = "test") -
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: child.path)
     #expect(try PilotTrust.validate(child.path, executable: true).hasSuffix("/smartctl"))
     try FileManager.default.setAttributes([.posixPermissions: 0o770], ofItemAtPath: root.path)
-    #expect(throws: SentinelError.self) { try PilotTrust.validate(child.path, executable: true) }
+    #expect(throws: WritewakeError.self) { try PilotTrust.validate(child.path, executable: true) }
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
     let link = root.appendingPathComponent("link")
     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: child)
-    #expect(throws: SentinelError.self) { try PilotTrust.validate(link.path, executable: true) }
+    #expect(throws: WritewakeError.self) { try PilotTrust.validate(link.path, executable: true) }
     #expect(try PilotTrust.validate(link.path, executable: true, allowLeafSymlink: true).hasSuffix("/smartctl"))
     let acl = Process()
     acl.executableURL = URL(fileURLWithPath: "/bin/chmod")
@@ -89,7 +89,7 @@ private func clock(_ awake: Double, _ elapsed: Double, boot: String? = "test") -
     try acl.run()
     acl.waitUntilExit()
     #expect(acl.terminationStatus == 0)
-    #expect(throws: SentinelError.self) { try PilotTrust.validate(child.path, executable: true) }
+    #expect(throws: WritewakeError.self) { try PilotTrust.validate(child.path, executable: true) }
 }
 
 @Test func darkWakeThenFullWakeRecognizesNewerCommit() throws {

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import SentinelCore
+@testable import WritewakeCore
 
 private func date(_ value: Double) -> Date { Date(timeIntervalSince1970: value) }
 
@@ -131,9 +131,9 @@ private func frame(at time: Double, boot: String? = "synthetic-boot",
 @Test func diagnosticArgumentAndExecutableConstraints() throws {
     #expect(try TraceCapture.arguments(duration: 60) ==
             ["-n", "--", "/usr/bin/fs_usage", "-w", "-f", "diskio", "-t", "60"])
-    #expect(throws: SentinelError.self) { try TraceCapture.arguments(duration: 301) }
-    #expect(throws: SentinelError.self) { try CapturePolicy(cooldown: -1) }
-    #expect(throws: SentinelError.self) { try DetectionPolicy(blockRate: .infinity) }
+    #expect(throws: WritewakeError.self) { try TraceCapture.arguments(duration: 301) }
+    #expect(throws: WritewakeError.self) { try CapturePolicy(cooldown: -1) }
+    #expect(throws: WritewakeError.self) { try DetectionPolicy(blockRate: .infinity) }
     #expect(!TraceCapture.trusted("/tmp/untrusted-executable"))
 }
 
@@ -226,7 +226,7 @@ private func frame(at time: Double, boot: String? = "synthetic-boot",
                                             attributes: [.posixPermissions: 0o700])
     let backup = backupDir.appendingPathComponent("history.sqlite3")
     try db.backup(to: backup)
-    #expect(throws: SentinelError.self) { try db.backup(to: backup) }
+    #expect(throws: WritewakeError.self) { try db.backup(to: backup) }
     let restored = try History(directory: backupDir)
     #expect(try restored.anomaly(origin.id)?.reason == "fixture")
     #expect(try restored.integrity())
@@ -242,7 +242,7 @@ private func frame(at time: Double, boot: String? = "synthetic-boot",
     let samples = (1...5).map {
         StorageSample(machine: "m", device: "d", time: date(Double($0)), source: "live", smart: nil, issue: payload)
     }
-    #expect(throws: SentinelError.self) { try db.append(samples) }
+    #expect(throws: WritewakeError.self) { try db.append(samples) }
     #expect(try db.read().isEmpty)
     #expect(try db.integrity())
 }
