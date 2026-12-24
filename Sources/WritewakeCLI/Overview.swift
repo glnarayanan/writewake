@@ -6,12 +6,16 @@ func monitoringSummary(_ state: URL) throws -> String {
     if FileManager.default.fileExists(atPath: state.appendingPathComponent(".pilot-state").path) {
         let pilot = try pilotStatus(PilotState(state.path))
         return "pilot \(pilot.status) • native \(pilot.nativeFreshness) • SMART \(pilot.smartFreshness)"
-    } else {
-        return "unverified • no pilot health record"
     }
+    guard let history = try History.existing(in: state) else { return "no history" }
+    let status = MonitorStatus.evaluate(latest: try history.overviewSamples(since: Date()).last { $0.source == "live" },
+                                        lastWindowEnd: try history.latestNativeWindow()?.end,
+                                        watching: MonitorStatus.isWatching(state))
+    // The word "unverified" stays in this JSON string for scripts written against 0.1.
+    return status.state == .running || status.state == .starting ? "on" : "unverified • " + status.state.rawValue
 }
 
-private struct Overview: Encodable {
+private struct RawOverview: Encodable {
     struct Device: Encodable {
         let machine: String
         let device: String
@@ -170,8 +174,16 @@ private struct Overview: Encodable {
     }
 }
 
-func overview(_ state: URL, json: Bool, healthOnly: Bool = false) throws {
-    let result = try Overview(state: state, healthOnly: healthOnly)
+func overview(_ state: URL, json: Bool, healthOnly: Bool = false, details: Bool = false) throws {
+    if !json, !healthOnly, !details, let history = try History.existing(in: state) {
+        let insights = try Insights(history, directory: state, readable: Terminal.readable)
+        // Imported checkpoints alone have no activity to summarise.
+        if insights.recordedSince != nil || insights.monitor.lastSaved != nil {
+            overviewPage(insights, utc: Terminal.utc)
+            return
+        }
+    }
+    let result = try RawOverview(state: state, healthOnly: healthOnly)
     if json {
         if healthOnly { try emit(result.devices) } else { try emit(result) }
     } else { result.display(healthOnly: healthOnly) }

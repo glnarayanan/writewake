@@ -12,7 +12,7 @@ state="$work/state"
 db="$state/history.sqlite3"
 "$bin" -h > "$work/help"
 "$bin" --help | cmp - "$work/help"
-for command in overview health history top doctor devices sample status report processes anomalies incidents inspect watch capture \
+for command in overview events investigate apps health history top doctor devices sample status report processes anomalies incidents inspect watch capture \
     pause resume export import backup prune pilot-health pilot-reset pilot-prepare pilot-trust process-probe trace-summary version; do
     "$bin" "$command" -h --state "$state" > "$work/sub"
     "$bin" help "$command" | cmp - "$work/sub"
@@ -27,7 +27,7 @@ for topic in setup uninstall; do
     "$bin" "$topic" | grep 'This command'
 done
 reject_queries() {
-    for query in status history report processes top anomalies incidents inspect export health; do
+    for query in status history report processes top anomalies incidents inspect export health events investigate apps; do
         set -- "$query"
         if [[ $query == inspect ]]; then set -- inspect "$id"; fi
         if "$bin" "$@" --state "$state" --json > "$work/out" 2> "$work/error"; then
@@ -38,7 +38,7 @@ reject_queries() {
     done
 }
 # Health, like overview, accepts an absent database.
-for query in status history report processes top anomalies incidents inspect export; do
+for query in status history report processes top anomalies incidents inspect export events investigate apps; do
     set -- "$query"
     if [[ $query == inspect ]]; then set -- inspect "$id"; fi
     if "$bin" "$@" --state "$state" --json > "$work/out" 2> "$work/error"; then exit 1; fi
@@ -82,23 +82,42 @@ SELECT '00000000-0000-4000-8000-000000000001',unixepoch(),json_object(
 FROM native_windows;
 SQL
 shasum -a 256 "$db" > "$work/before"
-"$bin" --state "$state" > "$work/human"
+"$bin" overview --details --state "$state" > "$work/human"
 cat "$work/human"
 grep -q '204.80 MB' "$work/human"
 grep -q 'Example Editor' "$work/human"
 grep -q 'partial' "$work/human"
 grep -q 'block-burst' "$work/human"
-COLUMNS=38 NO_COLOR=1 "$bin" overview --state "$state" > "$work/narrow"
-perl -CSD -ne 'die "bad width/style" if /\e/ || length > 39' "$work/narrow"
+# The default page answers in plain words and points to the next command.
+"$bin" --state "$state" > "$work/page"
+cat "$work/page"
+grep -q 'Your SSD is healthy' "$work/page"
+grep -q '205 MB' "$work/page"
+grep -q 'Example Editor' "$work/page"
+grep -q 'Monitoring is off' "$work/page"
+grep -q 'writewake apps' "$work/page"
+for page in 'overview --details' overview events apps 'investigate --last 1h' status history doctor; do
+    # shellcheck disable=SC2086
+    COLUMNS=38 NO_COLOR=1 "$bin" $page --state "$state" > "$work/narrow"
+    perl -CSD -ne 'die "bad width/style" if /\e/ || length > 39' "$work/narrow"
+done
+"$bin" investigate --last 1h --utc --state "$state" | grep -q '205 MB in 5 minutes'
+"$bin" apps 'example editor' --state "$state" | grep -q '2.50 MB'
+for bad in 'investigate nonsense' 'investigate latest' 'investigate --last 5x' 'investigate --to 10:00' 'apps nobody' 'events --days 0'; do
+    # shellcheck disable=SC2086
+    if "$bin" $bad --state "$state" > "$work/out" 2> "$work/error"; then exit 1; fi
+    [[ ! -s $work/out && -s $work/error ]]
+done
 "$bin" --json --state "$state" > "$work/overview"
 printf 'writewake-pilot-v1\n' > "$state/.pilot-state"
 "$bin" pilot-health --state "$state" > "$work/pilot"
 "$bin" overview --json --state "$state" > "$work/managed"
 [[ ! -e $state/watch.lock && ! -e $state/pilot-health.json ]]
 shasum -a 256 -c "$work/before"
-for command in status report processes incidents export anomalies; do
+for command in status report processes incidents export anomalies events apps summary; do
     "$bin" "$command" --json --state "$state" > "$work/$command"
 done
+"$bin" investigate --last 1h --json --state "$state" > "$work/investigate"
 "$bin" inspect "$id" --state "$state" --json > "$work/inspect"
 "$bin" history --state "$state" --json | cmp - "$work/report"
 "$bin" top --state "$state" --json | cmp - "$work/processes"
@@ -131,7 +150,7 @@ perl -MJSON::PP - "$work" <<'PERL'
 use strict;
 use warnings;
 my %data;
-for my $key (qw(import overview status report processes incidents export anomalies guide version pilot managed)) {
+for my $key (qw(import overview status report processes incidents export anomalies guide version pilot managed events apps summary investigate)) {
     open my $fh, '<', "$ARGV[0]/$key" or die $!;
     local $/;
     $data{$key}=decode_json(scalar <$fh>);
@@ -142,6 +161,10 @@ my ($live)=grep { $_->{device} eq 'example-ssd' } @{$data{report}};
 die unless $live->{observedWriteBytes} eq '204800000' && $live->{intervals}[0]{wallSeconds} == 300;
 die unless ref($data{status}) eq 'ARRAY' && $data{processes}{frames} == 2;
 die unless $data{incidents}[0]{id} && $data{export}{version} == 1 && @{$data{export}{measurements}} == 3;
+die unless ref($data{events}) eq 'ARRAY' && $data{apps}[0]{writtenBytes} == 2500000;
+die unless $data{summary}{version} == 1 && $data{summary}{last24HoursBytes} == 204800000 && $data{summary}{monitor}{state} eq 'stopped';
+die unless $data{investigate}{version} == 1 && $data{investigate}{writtenBytes} == 204800000
+    && !$data{investigate}{coverage}{completeAttribution};
 die unless $data{guide}{report}{description} && $data{version}{version};
 die unless $data{pilot}{status} eq 'stopped' && !$data{pilot}{watcherHoldsLock} &&
     $data{pilot}{smartFreshness} eq 'unknown-clock' && $data{pilot}{nativeFreshness} eq 'unknown-clock' &&
@@ -158,12 +181,14 @@ if [[ -n $reference ]]; then
 fi
 sqlite3 "$db" "UPDATE measurements SET payload=json_remove(CAST(payload AS TEXT),'$.smart')
   WHERE id=(SELECT max(id) FROM measurements);"
-"$bin" --state "$state" > "$work/missing"
+"$bin" --state "$state" > /dev/null
+"$bin" overview --details --state "$state" > "$work/missing"
 grep -q 'Missing write counters in 1 attempts' "$work/missing"
 grep -q 'Lifetime host writes  unavailable' "$work/missing"
 sqlite3 "$db" "UPDATE measurements SET timestamp=id,payload=json_set(CAST(payload AS TEXT),'$.time',id*1000,
   '$.smart',json_object('counters',json('{}'),'warnings',json('[]'),'exitStatus',2)) WHERE source='live';"
-"$bin" --state "$state" > "$work/stale"
+"$bin" --state "$state" > /dev/null
+"$bin" overview --details --state "$state" > "$work/stale"
 grep -q 'stale' "$work/stale"
 grep -q 'unsupported or unavailable' "$work/stale"
 # A live partial row between usable endpoints must change the old, incorrect report.

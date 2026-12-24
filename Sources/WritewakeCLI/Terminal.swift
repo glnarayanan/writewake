@@ -20,22 +20,67 @@ enum Terminal {
 
     static func line(_ text: String, heading: Bool = false) {
         var rest = safe(text)[...]
+        let indent = String(rest.prefix { $0 == " " })
         repeat {
             var end = rest.endIndex
             if let cut = rest.index(rest.startIndex, offsetBy: columns, limitedBy: rest.endIndex), cut != rest.endIndex {
                 end = rest[..<cut].lastIndex(of: " ") ?? cut
-                if end == rest.startIndex { end = cut }
+                if rest[..<end].allSatisfy({ $0 == " " }) { end = cut }
             }
             let piece = String(rest[..<end])
             print(heading && styled ? "\u{1B}[1;36m\(piece)\u{1B}[0m" : piece)
             rest = rest[end...].drop(while: { $0 == " " })
+            if !rest.isEmpty, indent.count < columns / 3 { rest = (indent + rest)[...] }
         } while !rest.isEmpty
     }
 
     static func heading(_ text: String) { line(text, heading: true) }
 
+    enum Style: String {
+        case plain = "", strong = "1", quiet = "2", accent = "36", good = "1;32", warning = "1;33"
+    }
+
+    /// One line of styled parts. Anything too long falls back to plain wrapping.
+    static func text(_ parts: [(String, Style)]) {
+        var parts = parts.map { (safe($0.0), $0.1) }
+        while let last = parts.last, last.0.allSatisfy({ $0 == " " }) { parts.removeLast() }
+        guard !parts.isEmpty else { return }
+        parts[parts.count - 1].0 = String(parts[parts.count - 1].0.reversed().drop { $0 == " " }.reversed())
+        let plain = parts.map(\.0).joined()
+        guard styled, plain.count <= columns else { return line(plain) }
+        print(parts.map { $0.1 == .plain ? $0.0 : "\u{1B}[\($0.1.rawValue)m\($0.0)\u{1B}[0m" }.joined())
+    }
+
+    /// A bullet whose wrapped lines stay indented.
+    static func item(_ text: String) {
+        var rest = safe(text).split(separator: " ")[...]
+        var prefix = "  • "
+        while !rest.isEmpty {
+            var current = prefix + rest.removeFirst()
+            while let next = rest.first, current.count + 1 + next.count <= columns { current += " " + next; rest.removeFirst() }
+            line(current)
+            prefix = "    "
+        }
+    }
+
+    /// Set once from --utc before any output.
+    nonisolated(unsafe) static var utc = false
+    static var readable: Readable { Readable(timeZone: utc ? TimeZone(identifier: "UTC")! : .current) }
+
     static func timestamp(_ date: Date) -> String {
-        ISO8601DateFormatter().string(from: date)
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = readable.calendar.timeZone
+        format.dateFormat = utc ? "yyyy-MM-dd HH:mm:ss 'UTC'" : "yyyy-MM-dd HH:mm:ss"
+        return format.string(from: date)
+    }
+
+    static func clock(_ date: Date, _ readable: Readable) -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = readable.calendar.timeZone
+        format.dateFormat = "HH:mm:ss"
+        return format.string(from: date)
     }
 
     static func bytes(_ raw: String?) -> String {
@@ -64,12 +109,14 @@ enum Guide {
             self.example = example
         }
     }
-    static let aliases = ["top": "processes", "history": "report"]
+    static let aliases = ["top": "processes", "history": "report", "explain": "investigate", "summary": "overview"]
     static let queries: Set<String> = ["overview", "health", "status", "report", "processes",
-                                       "incidents", "anomalies", "inspect", "export", "backup"]
+                                       "incidents", "anomalies", "inspect", "export", "backup",
+                                       "events", "investigate", "apps"]
     static let sections: [(String, [String])] = [
-        ("Start here", ["overview", "setup", "doctor", "status", "health"]),
-        ("Explore activity", ["top", "history", "anomalies", "incidents", "inspect", "export"]),
+        ("Start here", ["overview", "status", "health", "doctor", "setup"]),
+        ("Find out what happened", ["events", "investigate", "apps", "history"]),
+        ("Evidence and data", ["top", "anomalies", "incidents", "inspect", "export"]),
         ("Controls", ["pause", "resume", "uninstall"])
     ]
     static let entries: [String: Entry] = {
@@ -77,9 +124,12 @@ enum Guide {
         "health": Entry("[--json]", "Show the latest recorded SSD health, wear and lifetime counters."),
         "setup": Entry("", "Show setup instructions without installing anything."),
         "uninstall": Entry("", "Show removal instructions and data safeguards."),
-        "overview": Entry("[--json]", "Read the last 24 hours without opening history for writing.", "--state DIRECTORY"),
-        "status": Entry("[--json]", "Show monitoring freshness and today's observed writes. Includes the latest detection source."),
-        "report": Entry("[--today | --days N | --lifetime] [--device ID] [--json]", "Inspect host writes and qualified rates. Days range from 1 to 36500.", "--days 7 --json"),
+        "overview": Entry("[--details] [--utc] [--json]", "Show SSD health, today's writes, top apps and busy periods. Add --details for raw counters and collection quality. --json keeps its original fields. Use writewake summary --json for this page as data."),
+        "events": Entry("[--days N] [--utc] [--json]", "List busy periods, newest first. Each groups every alert about the same burst. Defaults to 14 days.", "--days 30"),
+        "investigate": Entry("[latest | ID | TIME | DAY] [--from TIME --to TIME] [--last 2h] [--utc] [--json]", "Explain one period. Shows when, who, how unusual it was and what to do. Times are local, such as 14:05, yesterday or 2026-12-24.", "--from 14:00 --to 15:00"),
+        "apps": Entry("[NAME] [--days N] [--utc] [--json]", "Rank apps, services and memory swapping by data written. Name one to see its daily history.", "--days 7"),
+        "status": Entry("[--utc] [--json]", "Check that monitoring works and show today's writes. Includes the latest detection source."),
+        "report": Entry("[--today | --days N | --lifetime] [--device ID] [--json]", "Show writes for each day, then SSD counters and rates. Days range from 1 to 36500.", "--days 7 --json"),
         "processes": Entry("[--days N] [--group process|application|bundle|ownership] [--json]", "Rank process I/O from stored summaries. Defaults to the latest batch. Select 1–30 days with --days.", "--days 1 --group application"),
         "anomalies": Entry("[--json]", "List recent detection rules and their observation times."),
         "incidents": Entry("[--json]", "List anomaly and capture IDs for inspection."),
@@ -121,7 +171,7 @@ enum Guide {
         guard let topic else {
             Terminal.heading("writewake  \(Terminal.version)")
             Terminal.line("Usage  writewake [COMMAND] [--state DIRECTORY] [options]")
-            Terminal.line("Run without arguments for a read-only overview.")
+            Terminal.line("Run without arguments for an overview. Reading never changes your history.")
             for (name, commands) in sections {
                 print()
                 Terminal.heading(name)
@@ -132,12 +182,12 @@ enum Guide {
                         Terminal.line("  " + key)
                         Terminal.line("    " + summary)
                     } else {
-                        Terminal.line("  " + key.padding(toLength: 13, withPad: " ", startingAt: 0) + summary)
+                        Terminal.line("  " + key.padding(toLength: 14, withPad: " ", startingAt: 0) + summary)
                     }
                 }
             }
             print()
-            Terminal.line("Try  writewake history --days 7  or  writewake top --group application")
+            Terminal.line("Try  writewake investigate latest  or  writewake apps --days 7")
             Terminal.line("More  devices, sample, watch, capture, import, backup, prune, pilot-health")
             Terminal.line("Use writewake help COMMAND for details. See docs/cli.md for engineering tools.")
             return
