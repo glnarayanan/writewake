@@ -271,3 +271,16 @@ private final class Lab {
     #expect(blocks.reduce(0) { $0 + $1.writtenBytes } == result.timeline.reduce(0) { $0 + $1.writtenBytes })
     #expect(blocks.reduce(0) { $0 + $1.swapBytes } == result.timeline.reduce(0) { $0 + $1.swapBytes })
 }
+
+@Test func coarseTotalsNameThePeriodTheyCover() throws {
+    let lab = try Lab()
+    try lab.stretch(from: Lab.at(3, 12), bytes: 900_000_000, sources: [], timeline: false)
+    let insights = try lab.insights(now: Lab.at(3, 13))
+    let narrow = try insights.investigate(from: Lab.at(3, 12, 1), to: Lab.at(3, 12, 2))
+    #expect(narrow.start == Lab.at(3, 12) && narrow.end == Lab.at(3, 12, 5))
+    #expect(narrow.writtenBytes == 900_096_000 || narrow.writtenBytes == 899_584_000)
+    #expect(narrow.coverage.notes.contains { $0.contains("more than you asked for") })
+    // A few minutes at the edge of a long period are not worth a warning.
+    let day = try insights.investigate(from: Lab.at(3, 12, 2), to: Lab.at(3, 13))
+    #expect(!day.coverage.notes.contains { $0.contains("more than you asked for") })
+}

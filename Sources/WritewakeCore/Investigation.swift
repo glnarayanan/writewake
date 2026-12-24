@@ -201,8 +201,14 @@ extension Insights {
         let measured = useSlices ? touching.reduce(0) { $0 + $1.bytes } : points.reduce(0) { $0 + $1.bytes }
         let swapKnown = useSlices ? touching.contains { $0.swap != nil } : !points.isEmpty
         let swap = min(measured, useSlices ? touching.reduce(0) { $0 + ($1.swap ?? 0) } : points.reduce(0) { $0 + $1.swap })
-        let start = event?.start ?? max(from, (useSlices ? touching.first?.start : points.first?.start) ?? from)
-        let end = min(to, (useSlices ? touching.last?.end : points.last?.end) ?? to)
+        // A coarse total can reach well past the edges. Then name the period it really covers.
+        var wider: ClosedRange<Date>?
+        if event == nil, useSlices, let first = touching.first?.activeStart, let last = touching.last?.end,
+           max(0, from.timeIntervalSince(first)) + max(0, last.timeIntervalSince(to)) > 0.1 * to.timeIntervalSince(from) {
+            wider = min(first, from)...max(last, to)
+        }
+        let start = event?.start ?? wider?.lowerBound ?? max(from, (useSlices ? touching.first?.start : points.first?.start) ?? from)
+        let end = wider?.upperBound ?? min(to, (useSlices ? touching.last?.end : points.last?.end) ?? to)
         // Nothing measured is different from nothing written.
         let hasData = !touching.isEmpty || !points.isEmpty
 
@@ -327,6 +333,7 @@ extension Insights {
         }
 
         var notes: [String] = []
+        if let wider { notes.append("Only a total for \(readable.range(wider.lowerBound, wider.upperBound, now: now)) was recorded, so this covers more than you asked for.") }
         if !hasData { notes.append("No measurements were saved for this period.") }
         if let unexplained, let explainedShare, explainedShare < 0.9, unexplained >= 100_000_000 {
             add(.gap, "\(Readable.bytes(unexplained)) (\(share(unexplained))) cannot be matched to an app.", "measured", .high)
