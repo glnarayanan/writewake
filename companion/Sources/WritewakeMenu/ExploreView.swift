@@ -10,11 +10,11 @@ struct ExploreView: View {
     var body: some View {
         NavigationSplitView {
             List(selection: $navigator.place) {
-                Label("Days", systemImage: "calendar").tag(Navigator.Place.days)
+                Label("Days", systemImage: "calendar").modifier(row(.days))
                 if let page = store.page {
                     Section("Busy periods") {
-                        if page.events.isEmpty { Text("None recorded").foregroundStyle(.secondary) }
-                        ForEach(page.events) { event in EventLabel(event: event).tag(Navigator.Place.period(.event(event.id))) }
+                        if page.events.isEmpty { Text("None recorded").foregroundStyle(Style.muted) }
+                        ForEach(page.events) { event in EventLabel(event: event).modifier(row(.period(.event(event.id)))) }
                     }
                     Section("Apps and services, 30 days") {
                         ForEach(page.apps.prefix(15)) { app in
@@ -24,18 +24,25 @@ struct ExploreView: View {
                                 Spacer()
                                 Text(Readable.bytes(app.writtenBytes)).font(.callout).monospacedDigit().foregroundStyle(.secondary)
                             }
-                            .tag(Navigator.Place.app(app.name))
+                            .modifier(row(.app(app.name)))
                         }
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background { Style.raised.ignoresSafeArea() }
             .navigationSplitViewColumnWidth(min: 230, ideal: 260, max: 340)
         } detail: {
             detail
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { Style.ground.ignoresSafeArea() }
+                .seaColours()
+                .toolbar(removing: .title)
                 .toolbar {
+                    ToolbarItem { Spacer() }
                     ToolbarItem(placement: .primaryAction) {
                         Button("Choose a period", systemImage: "calendar.badge.clock") { choosing = true }
-                            .labelStyle(.titleAndIcon)
+                            .labelStyle(.titleOnly).buttonStyle(SeaButton()).environment(\.colorScheme, .dark)
                             .popover(isPresented: $choosing, arrowEdge: .bottom) {
                                 PeriodPicker(since: store.page?.since) { from, to in
                                     choosing = false
@@ -45,8 +52,11 @@ struct ExploreView: View {
                     }
                 }
         }
+        .tint(Style.accent)
         .frame(minWidth: 780, minHeight: 520)
     }
+
+    private func row(_ place: Navigator.Place) -> SidebarRow { SidebarRow(place: place, selected: navigator.place == place) }
 
     @ViewBuilder private var detail: some View {
         switch store.phase {
@@ -60,6 +70,19 @@ struct ExploreView: View {
             case .days, nil: DaysView(page: page, navigator: navigator).navigationTitle("Days")
             }
         }
+    }
+}
+
+/// Selection in the page's teal. The words stay light even when the window is not in front.
+private struct SidebarRow: ViewModifier {
+    let place: Navigator.Place
+    let selected: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content.environment(\.colorScheme, selected ? .dark : scheme)
+            .listRowBackground(RoundedRectangle(cornerRadius: 6).fill(selected ? Style.teal : .clear).padding(.horizontal, 10))
+            .tag(place)
     }
 }
 
@@ -96,7 +119,8 @@ private struct PeriodPicker: View {
                     choose(Calendar.current.date(byAdding: .day, value: -1, to: today) ?? today, today)
                 }
             }
-            Divider()
+            .buttonStyle(SeaButton())
+            Rectangle().fill(Style.line).frame(height: 1)
             let range = min(since ?? Date().addingTimeInterval(-86400), Date().addingTimeInterval(-60))...Date()
             Form {
                 DatePicker("From", selection: $from, in: range)
@@ -105,11 +129,13 @@ private struct PeriodPicker: View {
             HStack {
                 if from >= to { Text("The end must be later").font(.caption).foregroundStyle(Style.warning) }
                 Spacer()
-                Button("Show") { choose(from, to) }.keyboardShortcut(.defaultAction).disabled(from >= to)
+                Button("Show") { choose(from, to) }.keyboardShortcut(.defaultAction).buttonStyle(SeaButton()).disabled(from >= to)
             }
         }
         .padding(16)
         .frame(width: 320)
+        .seaColours()
+        .background { Style.ground.ignoresSafeArea() }
     }
 }
 
@@ -120,12 +146,12 @@ private struct DaysView: View {
     private func open(_ day: Date) { navigator.place = .period(.day(day)) }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(page.overview.verdict).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                    Text(summary).font(.title3).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+        SeaPage {
+            VStack(alignment: .leading, spacing: 6) {
+                Headline(text: page.overview.verdict, emphasis: page.overview.verdictEmphasis)
+                Text(summary).font(.title3).foregroundStyle(Style.muted).fixedSize(horizontal: false, vertical: true)
+            }
+        } content: {
                 MonitorNotice(monitor: page.overview.monitor)
                 if !page.days.isEmpty {
                     DayChart(days: DayBytes.span(page.days.map { DayBytes(day: $0.day, bytes: $0.writtenBytes) }, until: page.overview.asOf),
@@ -135,25 +161,21 @@ private struct DaysView: View {
                             Text("Day"); Text("Written").gridColumnAlignment(.trailing)
                             Text("Swapping").gridColumnAlignment(.trailing); Text("Time awake").gridColumnAlignment(.trailing); Text("")
                         }
-                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, 6)
+                        .font(.caption.weight(.semibold)).foregroundStyle(Style.muted).padding(.bottom, 6)
                         ForEach(page.days.reversed()) { day in
-                            Divider()
+                            Rectangle().fill(Style.line).frame(height: 1)
                             GridRow {
-                                Button(Readable(locale: .current).day(day.day)) { open(day.day) }.buttonStyle(.link)
+                                SeaLink(title: Readable(locale: .current).day(day.day)) { open(day.day) }
                                 Text(Readable.bytes(day.writtenBytes)).monospacedDigit().fontWeight(.medium)
-                                Text(day.swapBytes == 0 ? "None" : Readable.bytes(day.swapBytes)).monospacedDigit().foregroundStyle(.secondary)
-                                Text(Readable.duration(day.awakeSeconds)).monospacedDigit().foregroundStyle(.secondary)
-                                Text(day.complete ? "" : "Partly monitored").font(.caption).foregroundStyle(.secondary)
+                                Text(day.swapBytes == 0 ? "None" : Readable.bytes(day.swapBytes)).monospacedDigit().foregroundStyle(Style.muted)
+                                Text(Readable.duration(day.awakeSeconds)).monospacedDigit().foregroundStyle(Style.muted)
+                                Text(day.complete ? "" : "Partly monitored").font(.caption).foregroundStyle(Style.muted)
                             }
                             .padding(.vertical, 6)
                         }
                     }
                 }
                 HealthDetails(health: page.overview.health)
-            }
-            .padding(28)
-            .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: .infinity)
         }
     }
 
@@ -167,18 +189,17 @@ private struct DaysView: View {
 private struct HealthDetails: View {
     let health: SSDHealth
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("SSD health").font(.headline).accessibilityAddTraits(.isHeader)
+        LabeledSection(title: "SSD health") {
             HealthBadge(health: health)
             ForEach(health.reasons, id: \.self) { Text($0) }
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
-                if let model = health.model { GridRow { Text("Drive").foregroundStyle(.secondary); Text(model) } }
-                if let used = health.percentageUsed { GridRow { Text("Rated life used").foregroundStyle(.secondary); Text("\(used)%") } }
-                if let bytes = health.lifetimeWrittenBytes { GridRow { Text("Written in its lifetime").foregroundStyle(.secondary); Text(Readable.bytes(bytes)) } }
-                if let daily = health.averageDailyBytes { GridRow { Text("Recent average").foregroundStyle(.secondary); Text("\(Readable.bytes(daily)) a day") } }
+                if let model = health.model { GridRow { Text("Drive").foregroundStyle(Style.muted); Text(model) } }
+                if let used = health.percentageUsed { GridRow { Text("Rated life used").foregroundStyle(Style.muted); Text("\(used)%") } }
+                if let bytes = health.lifetimeWrittenBytes { GridRow { Text("Written in its lifetime").foregroundStyle(Style.muted); Text(Readable.bytes(bytes)) } }
+                if let daily = health.averageDailyBytes { GridRow { Text("Recent average").foregroundStyle(Style.muted); Text("\(Readable.bytes(daily)) a day") } }
             }
             .monospacedDigit()
-            if let outlook = health.outlook { Text(outlook).foregroundStyle(.secondary) }
+            if let outlook = health.outlook { Text(outlook).foregroundStyle(Style.muted) }
         }
     }
 }
@@ -207,31 +228,26 @@ private struct AppView: View {
     }
 
     private func content(_ page: AppPage) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+        SeaPage {
                 HStack(spacing: 14) {
                     SourceIcon(bundle: page.usage.bundle, category: page.usage.category, kind: page.usage.kind, size: 44)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(page.usage.name).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                        Headline(text: page.usage.name)
                         Text("\(Readable.bytes(page.usage.writtenBytes)) recorded over \(page.usage.daysSeen) day\(page.usage.daysSeen == 1 ? "" : "s")"
-                             + (page.usage.typicalDayBytes.map { ". Usually \(Readable.bytes($0)) a day." } ?? ".")).foregroundStyle(.secondary)
+                             + (page.usage.typicalDayBytes.map { ". Usually \(Readable.bytes($0)) a day." } ?? ".")).foregroundStyle(Style.muted)
                     }
                 }
+        } content: {
                 if let note = page.usage.note { Text(note) }
                 DayChart(days: DayBytes.span(page.days, until: Date()), usual: page.usage.typicalDayBytes, tint: Style.first, height: 160,
                          title: "Written each day") { navigator.place = .period(.day($0)) }
                 if !page.events.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Busy periods it led").font(.headline).accessibilityAddTraits(.isHeader)
+                    LabeledSection(title: "Busy periods it led") {
                         ForEach(page.events.prefix(8)) { event in
                             EventButton(event: event) { navigator.place = .period(.event(event.id)) }.padding(.horizontal, 8)
                         }
                     }
                 }
-            }
-            .padding(28)
-            .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: .infinity)
         }
     }
 }

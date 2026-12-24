@@ -43,6 +43,11 @@ enum Snapshots {
                         save(app.window, output, "\(title)-\(name)-end")
                     }
                 }
+                app.navigator.show(app.store.page?.events.first.map { .period(.event($0.id)) } ?? .days)
+                app.window?.setContentSize(NSSize(width: 780, height: 520))
+                await settle()
+                save(app.window, output, "narrow-\(name)")
+                app.window?.setContentSize(NSSize(width: 980, height: 700))
                 app.window?.close()
                 app.showSettings()
                 await settle()

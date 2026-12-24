@@ -10,17 +10,29 @@ enum Style {
         })
     }
 
-    // Series colours are checked for colour-blind separation in both appearances.
-    // Grey is reserved for everything that is not named.
-    static let first = pair(0x257DE0, 0x338CED)
-    static let swap = pair(0xF47230, 0xE76624)
-    static let second = pair(0x00B894, 0x00A888)
-    static let rest = Color.primary.opacity(0.22)
+    // The palette of writewake.com. The site is light only, so the dark values are the app's own.
+    static let ground = pair(0xF6FCFC, 0x00171F)
+    static let raised = pair(0xE6F2F4, 0x0B2A34)
+    static let line = pair(0xD0E0E3, 0x1D373F)
+    static let ink = pair(0x0A1B20, 0xF6FCFC)
+    static let muted = pair(0x455D63, 0xB0C3C7)
+    static let accent = pair(0x006D7D, 0x81CDD1)
 
-    static let ink = Color.primary
-    static let faint = Color.primary.opacity(0.07)
+    // The sea, from the deep to the shore.
+    static let abyss = pair(0x00171F, 0x00171F)
+    static let deep = pair(0x003D4B, 0x003340)
+    static let teal = pair(0x006D7D, 0x005766)
+    static let foam = pair(0x81CDD1, 0x003D4B)
+
+    // Series colours are checked for colour-blind separation in both appearances: two steps of
+    // the sea, and one warm colour for swapping. Grey is reserved for everything that is not named.
+    static let first = pair(0x006D7D, 0x2196A7)
+    static let second = pair(0x56AFB3, 0x81CDD1)
+    static let swap = pair(0xDB703B, 0xE57F4F)
+    static let rest = pair(0xBCCACD, 0x3A5158)
+
     static let warning = pair(0xB25000, 0xFFB340)
-    static let good = pair(0x1B7F3B, 0x4CD070)
+    static let good = pair(0x006D7D, 0x81CDD1)
 
     static let gutter: CGFloat = 16
 }
@@ -133,7 +145,7 @@ struct SourceIcon: View {
         Group {
             if let icon { Image(nsImage: icon).resizable().interpolation(.high) }
             else {
-                Image(systemName: symbol).font(.system(size: size * 0.66)).foregroundStyle(.secondary)
+                Image(systemName: symbol).font(.system(size: size * 0.66)).foregroundStyle(Style.muted)
                     .frame(width: size, height: size)
             }
         }
@@ -148,7 +160,7 @@ struct WriterRow: View {
     let bytes: UInt64
     let largest: UInt64
     var detail: String?
-    var tint: Color = .primary.opacity(0.75)
+    var tint: Color = Style.first
     var icon: SourceIcon?
 
     var body: some View {
@@ -157,13 +169,13 @@ struct WriterRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(name).lineLimit(1).truncationMode(.middle)
-                    if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1) }
+                    if let detail { Text(detail).font(.caption).foregroundStyle(Style.muted).lineLimit(1).layoutPriority(-1) }
                     Spacer(minLength: 8)
                     Text(Readable.bytes(bytes)).monospacedDigit().fontWeight(.medium).fixedSize()
                 }
                 GeometryReader { box in
                     let share = largest == 0 ? 0 : Double(bytes) / Double(largest)
-                    Capsule().fill(tint).frame(width: max(2, box.size.width * share))
+                    Rectangle().fill(tint).frame(width: max(2, box.size.width * share))
                 }
                 .frame(height: 3)
             }
@@ -179,9 +191,9 @@ struct SectionTitle: View {
     init(_ text: String, trailing: String? = nil) { self.text = text; self.trailing = trailing }
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(text).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            SideLabel(text)
             Spacer()
-            if let trailing { Text(trailing).font(.caption).foregroundStyle(.secondary) }
+            if let trailing { Text(trailing).font(.caption).foregroundStyle(Style.muted) }
         }
     }
 }
@@ -196,13 +208,14 @@ struct Notice: View {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Style.warning).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).fontWeight(.semibold)
-                Text(message).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if let action { Button(action.title, action: action.run).controlSize(.small).padding(.top, 4) }
+                Text(message).font(.callout).foregroundStyle(Style.muted).fixedSize(horizontal: false, vertical: true)
+                if let action { Button(action.title, action: action.run).buttonStyle(SeaButton()).padding(.top, 6) }
             }
             Spacer(minLength: 0)
         }
         .padding(12)
-        .background(Style.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+        .background(Style.warning.opacity(0.10))
+        .overlay(alignment: .leading) { Rectangle().fill(Style.warning).frame(width: 2) }
         .accessibilityElement(children: .contain)
     }
 }

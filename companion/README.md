@@ -8,12 +8,16 @@ An optional native app that answers the same questions as the `writewake` comman
 
 It reads the history that `writewake watch` records. It collects nothing, runs no background service and makes no network requests. Without the watcher it has nothing new to show. Removing it changes nothing for the command.
 
+## Look
+
+The colours, light headings with leaning key words and `///` labels follow [writewake.com](https://writewake.com). Everything is drawn in SwiftUI: the water is a still `MeshGradient` in `Sea.swift`, and the type is the system's. The site's theme and fonts have licences that do not allow sharing them here, so do not copy files from it. The site is light only. The dark colours are the app's own.
+
 ## Build
 
 On an Apple silicon Mac with macOS 15 or later and Swift 6:
 
 ```sh
-bash tools/build-companion.sh 0.2.0
+bash tools/build-companion.sh 0.2.1
 ```
 
 The script prints the path of `writewake.app`. Move it to Applications and open it. The build is signed for your Mac only. Sharing it needs a Developer ID and notarization.

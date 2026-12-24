@@ -24,6 +24,13 @@ enum WritewakeMenu {
     }
 }
 
+private final class ArrowWater: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(Style.abyss).setFill()
+        bounds.fill()
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     let store = Store(directory: WritewakeMenu.directory)
@@ -95,8 +102,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         guard let button = item.button else { return }
         store.refresh()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        if let content = popover.contentViewController?.view { colourArrow(behind: content) }
         popover.contentViewController?.view.window?.makeKey()
         NSApp.activate()
+    }
+
+    /// The arrow belongs to the popover's own frame, so the water continues behind it.
+    private func colourArrow(behind content: NSView) {
+        guard let frame = content.superview, !frame.subviews.contains(where: { $0 is ArrowWater }) else { return }
+        let water = ArrowWater(frame: frame.bounds)
+        water.autoresizingMask = [.width, .height]
+        frame.addSubview(water, positioned: .below, relativeTo: content)
     }
 
     func showWindow() {
@@ -105,6 +121,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 700),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = "writewake"
+            window.titlebarAppearsTransparent = true
+            window.backgroundColor = NSColor(Style.ground)
             window.contentViewController = NSHostingController(rootView: ExploreView(store: store, navigator: navigator))
             window.setContentSize(NSSize(width: 980, height: 700))
             window.isReleasedWhenClosed = false
@@ -121,6 +139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         if settings == nil {
             let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(store: store)))
             window.title = "writewake settings"
+            window.titlebarAppearsTransparent = true
+            window.backgroundColor = NSColor(Style.ground)
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
             window.delegate = self
