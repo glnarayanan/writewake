@@ -48,8 +48,25 @@
 !/brand/lockup-light.svg
 !/brand/lockup-dark.svg
 
+# The optional menu bar companion.
+!/companion/
+/companion/*
+!/companion/Package.swift
+!/companion/README.md
+!/companion/icon.swift
+!/companion/Info.plist
+!/companion/Sources/
+!/companion/Tests/
+/companion/Sources/**
+/companion/Tests/**
+!/companion/Sources/**/
+!/companion/Tests/**/
+!/companion/Sources/**/*.swift
+!/companion/Tests/**/*.swift
+
 !/tools/
 /tools/*
+!/tools/build-companion.sh
 !/tools/ci-local.sh
 !/tools/test-cli.sh
 !/tools/test-first-run.sh
