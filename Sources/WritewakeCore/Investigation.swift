@@ -199,12 +199,23 @@ extension Insights {
         }
         // A short period can fall inside one longer stretch.
         let touching = inside.isEmpty ? slices.filter { $0.end > from && $0.start < to } : inside
-        let (points, detailed) = try points(from: from, to: to)
+        var (points, detailed) = try points(from: from, to: to)
         let sliceAwake = touching.reduce(0) { $0 + ($1.awake ?? 0) }
-        let pointAwake = points.reduce(0) { $0 + $1.awake }
+        // A period can start or end partway through a reading.
+        let needed = touching.reduce(0) { total, slice in
+            total + min(slice.awake ?? 0, max(0, min(slice.end, to).timeIntervalSince(max(slice.start, from))))
+        }
         // Short measurements win when they cover the period. Otherwise the SSD counter does.
-        let fine = pointAwake > 0 && pointAwake >= 0.9 * (inside.isEmpty ? min(sliceAwake, to.timeIntervalSince(from)) : sliceAwake)
+        let precise = points.reduce(0) { $0 + $1.awake }
+        let fine = precise > 0 && precise >= 0.9 * needed
         let useSlices = !fine && !touching.isEmpty
+        // Whole readings can reach past the period. App detail must then cover the same minutes as the total.
+        var evidence = (from: from, to: to)
+        if event == nil, useSlices, let first = touching.map(\.start).min(), let last = touching.map(\.end).max(), first < last {
+            evidence = (first, last)
+            (points, detailed) = try self.points(from: first, to: last)
+        }
+        let pointAwake = points.reduce(0) { $0 + $1.awake }
         let awake = useSlices ? sliceAwake : pointAwake
         let measured = useSlices ? touching.reduce(0) { $0 + $1.bytes } : points.reduce(0) { $0 + $1.bytes }
         // App detail from the stored timeline, rather than from frames beside a rule hit.
@@ -224,7 +235,7 @@ extension Insights {
         let hasData = !touching.isEmpty || !points.isEmpty
 
         // Who wrote. Frames beside the event are precise. Whole batches are the older fallback.
-        let batches = usage(from: from, to: to)
+        let batches = usage(from: evidence.from, to: evidence.to)
         let framesCover = pointAwake >= 0.7 * max(awake, 1)
         var rows: [SourceRow]
         var span: ClosedRange<Date>?
@@ -236,7 +247,7 @@ extension Insights {
             span = points.first.map { $0.start...points.map(\.end).max()! }
         }
         rows = Self.separatingSwap(rows, swap: swap)
-        let matched = span.map { $0.upperBound.timeIntervalSince($0.lowerBound) <= 1.5 * max(to.timeIntervalSince(from), 1) + 60 } ?? false
+        let matched = span.map { $0.upperBound.timeIntervalSince($0.lowerBound) <= 1.5 * max(evidence.to.timeIntervalSince(evidence.from), 1) + 60 } ?? false
         let named = rows.reduce(0) { $0 + $1.bytes }
         // Then nobody can say how much of each app's total went to this SSD.
         let spills = matched && hasData && Self.exceeds(named + swap, measured: measured)

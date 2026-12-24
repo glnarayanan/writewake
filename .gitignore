@@ -8,12 +8,6 @@
 !/SECURITY.md
 !/CONTRIBUTING.md
 
-!/.github/
-/.github/*
-!/.github/workflows/
-/.github/workflows/*
-!/.github/workflows/macos.yml
-
 !/Sources/
 !/Tests/
 /Sources/**

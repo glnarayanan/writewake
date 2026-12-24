@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 · Matching minutes
+
+- `writewake investigate --last 2h`, or any period that starts partway through a five-minute reading, now compares apps with the same minutes as the total. 0.2.0 could show too many writes as "not matched to an app". Recorded data was not affected, so earlier periods show correctly after the update.
+
+Upgrade with `brew update && brew upgrade writewake`. The service restarts itself.
+
 ## 0.2.0 · From monitoring to diagnosis
 
 - `writewake` now answers first: is the SSD healthy, is today normal, who wrote most, when were the busy periods.
