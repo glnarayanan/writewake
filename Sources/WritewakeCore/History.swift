@@ -158,16 +158,20 @@ public final class History {
             FROM anomalies WHERE timestamp>=? ORDER BY timestamp DESC LIMIT 3
             """) { query in
             guard sqlite3_bind_double(query, 1, since.timeIntervalSince1970) == SQLITE_OK else { throw Self.error(db) }
-            var results = [IncidentReference]()
-            while true {
-                switch sqlite3_step(query) {
-                case SQLITE_ROW:
-                    guard let id = UUID(uuidString: Self.string(query)) else { throw Self.error(db) }
-                    results.append(IncidentReference(id: id, time: Date(timeIntervalSince1970: sqlite3_column_double(query, 1)),
-                                                     disposition: sqlite3_column_text(query, 2).map { String(cString: $0) } ?? "Unknown"))
-                case SQLITE_DONE: return results
-                default: throw Self.error(db)
-                }
+            return try Self.references(query)
+        }
+    }
+
+    private static func references(_ query: OpaquePointer) throws -> [IncidentReference] {
+        var results = [IncidentReference]()
+        while true {
+            switch sqlite3_step(query) {
+            case SQLITE_ROW:
+                guard let id = UUID(uuidString: string(query)) else { throw WritewakeError("Could not read history rows") }
+                results.append(IncidentReference(id: id, time: Date(timeIntervalSince1970: sqlite3_column_double(query, 1)),
+                                                 disposition: sqlite3_column_text(query, 2).map { String(cString: $0) } ?? "Unknown"))
+            case SQLITE_DONE: return results
+            default: throw WritewakeError("Could not read history rows")
             }
         }
     }
@@ -507,6 +511,45 @@ public final class History {
                 try Self.bind(query, 1, id.uuidString)
                 try Self.bindPayload(query, time: frame.time, bytes: payload, firstIndex: 2)
             }
+        }
+    }
+
+    /// Rule hits without their evidence, which can be large.
+    public func anomalyMarks(since: Date) throws -> [IncidentReference] {
+        try Self.statement(db, """
+            SELECT id,timestamp,json_extract(CAST(payload AS TEXT),'$.reason')
+            FROM anomalies WHERE timestamp>=? ORDER BY timestamp
+            """) { query in
+            guard sqlite3_bind_double(query, 1, since.timeIntervalSince1970) == SQLITE_OK else { throw Self.error(db) }
+            return try Self.references(query)
+        }
+    }
+
+    /// Anomalies recorded in a period, with their frames, for reconstructing its timeline.
+    public func anomalies(from: Date, to: Date) throws -> [Anomaly] {
+        try rows("SELECT payload FROM anomalies WHERE timestamp BETWEEN ? AND ? ORDER BY timestamp", from, to)
+    }
+
+    public func followups(from: Date, to: Date) throws -> [NativeFrame] {
+        try rows("SELECT payload FROM anomaly_followups WHERE timestamp BETWEEN ? AND ? ORDER BY timestamp", from, to)
+    }
+
+    private func rows<T: Decodable>(_ sql: String, _ from: Date, _ to: Date) throws -> [T] {
+        try Self.statement(db, sql) { query in
+            guard sqlite3_bind_double(query, 1, from.timeIntervalSince1970) == SQLITE_OK,
+                  sqlite3_bind_double(query, 2, to.timeIntervalSince1970) == SQLITE_OK else { throw Self.error(db) }
+            return try Self.decodeRows(query, as: T.self)
+        }
+    }
+
+    public func samples(since: Date) throws -> [StorageSample] {
+        // One earlier row anchors the first interval.
+        try Self.statement(db, """
+            SELECT payload FROM measurements WHERE source='live' AND id >= coalesce(
+              (SELECT max(id) FROM measurements WHERE source='live' AND timestamp<?1),0) ORDER BY id
+            """) { query in
+            guard sqlite3_bind_double(query, 1, since.timeIntervalSince1970) == SQLITE_OK else { throw Self.error(db) }
+            return try Self.decodeRows(query, as: StorageSample.self)
         }
     }
 

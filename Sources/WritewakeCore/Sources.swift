@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 
 /// What a write source is, so readers can tell an app from macOS itself.
-public enum SourceKind: String, Codable, Hashable {
+public enum SourceKind: String, Codable, Hashable, Sendable {
     case app, tool, system, kernel
     case otherUser = "other-user"
 }

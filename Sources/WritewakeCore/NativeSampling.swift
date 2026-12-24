@@ -93,6 +93,8 @@ public struct Anomaly: Codable {
     public let trigger: BlockInterval?
     public let smartTrigger: SMARTTrigger?
     public var end: Date { triggering.time }
+    /// When the measured condition ended. Before 0.2, `end` could trail an SSD counter rule by minutes.
+    public var observed: Date { detection?.periodEnd ?? smartTrigger?.interval.end ?? triggering.time }
 
     public struct SMARTTrigger: Codable {
         public let device: String
