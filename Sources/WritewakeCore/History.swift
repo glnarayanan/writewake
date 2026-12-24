@@ -158,16 +158,20 @@ public final class History {
             FROM anomalies WHERE timestamp>=? ORDER BY timestamp DESC LIMIT 3
             """) { query in
             guard sqlite3_bind_double(query, 1, since.timeIntervalSince1970) == SQLITE_OK else { throw Self.error(db) }
-            var results = [IncidentReference]()
-            while true {
-                switch sqlite3_step(query) {
-                case SQLITE_ROW:
-                    guard let id = UUID(uuidString: Self.string(query)) else { throw Self.error(db) }
-                    results.append(IncidentReference(id: id, time: Date(timeIntervalSince1970: sqlite3_column_double(query, 1)),
-                                                     disposition: sqlite3_column_text(query, 2).map { String(cString: $0) } ?? "Unknown"))
-                case SQLITE_DONE: return results
-                default: throw Self.error(db)
-                }
+            return try Self.references(query)
+        }
+    }
+
+    private static func references(_ query: OpaquePointer) throws -> [IncidentReference] {
+        var results = [IncidentReference]()
+        while true {
+            switch sqlite3_step(query) {
+            case SQLITE_ROW:
+                guard let id = UUID(uuidString: string(query)) else { throw WritewakeError("Could not read history rows") }
+                results.append(IncidentReference(id: id, time: Date(timeIntervalSince1970: sqlite3_column_double(query, 1)),
+                                                 disposition: sqlite3_column_text(query, 2).map { String(cString: $0) } ?? "Unknown"))
+            case SQLITE_DONE: return results
+            default: throw WritewakeError("Could not read history rows")
             }
         }
     }
@@ -331,7 +335,8 @@ public final class History {
     deinit { sqlite3_close(db) }
 
     @discardableResult
-    public func append(_ measurements: [StorageSample], nativeWindow: NativeWindow? = nil) throws -> Int {
+    public func append(_ measurements: [StorageSample], nativeWindow: NativeWindow? = nil,
+                       followups: [(ids: [UUID], frame: NativeFrame)] = []) throws -> Int {
         let lease = try writeLease()
         defer { withExtendedLifetime(lease) {} }
         try Self.execute(db, "BEGIN IMMEDIATE;")
@@ -380,6 +385,7 @@ public final class History {
                     try Self.bindPayload(query, time: nativeWindow.end, bytes: evidence(nativeWindow))
                 }
             }
+            for followup in followups { try insertFollowups(followup.ids, frame: followup.frame) }
             try Self.execute(db, "COMMIT;")
             return inserted
         } catch {
@@ -488,19 +494,63 @@ public final class History {
     public func recordFollowups(_ ids: [UUID], frame: NativeFrame) throws {
         let lease = try writeLease()
         defer { withExtendedLifetime(lease) {} }
-        let payload = try evidence(frame)
         try Self.execute(db, "BEGIN IMMEDIATE;")
         do {
-            for id in ids {
-                try Self.statement(db, "INSERT OR IGNORE INTO anomaly_followups VALUES(?,?,?)") { query in
-                    try Self.bind(query, 1, id.uuidString)
-                    try Self.bindPayload(query, time: frame.time, bytes: payload, firstIndex: 2)
-                }
-            }
+            try insertFollowups(ids, frame: frame)
             try Self.execute(db, "COMMIT;")
         } catch {
             try? Self.execute(db, "ROLLBACK;")
             throw error
+        }
+    }
+
+    private func insertFollowups(_ ids: [UUID], frame: NativeFrame) throws {
+        let payload = try evidence(frame)
+        for id in ids {
+            try Self.statement(db, "INSERT OR IGNORE INTO anomaly_followups VALUES(?,?,?)") { query in
+                try Self.bind(query, 1, id.uuidString)
+                try Self.bindPayload(query, time: frame.time, bytes: payload, firstIndex: 2)
+            }
+        }
+    }
+
+    /// Rule hits without their evidence, which can be large.
+    public func anomalyMarks(since: Date) throws -> [IncidentReference] {
+        try Self.statement(db, """
+            SELECT id,timestamp,json_extract(CAST(payload AS TEXT),'$.reason')
+            FROM anomalies WHERE timestamp>=? ORDER BY timestamp
+            """) { query in
+            guard sqlite3_bind_double(query, 1, since.timeIntervalSince1970) == SQLITE_OK else { throw Self.error(db) }
+            return try Self.references(query)
+        }
+    }
+
+    /// Anomalies recorded in a period, with their frames, for reconstructing its timeline.
+    public func anomalies(from: Date, to: Date) throws -> [Anomaly] {
+        try rows("SELECT payload FROM anomalies WHERE timestamp BETWEEN ? AND ? ORDER BY timestamp", from, to)
+    }
+
+    public func followups(from: Date, to: Date) throws -> [NativeFrame] {
+        try rows("SELECT payload FROM anomaly_followups WHERE timestamp BETWEEN ? AND ? ORDER BY timestamp", from, to)
+    }
+
+    private func rows<T: Decodable>(_ sql: String, _ from: Date, _ to: Date) throws -> [T] {
+        try Self.statement(db, sql) { query in
+            guard sqlite3_bind_double(query, 1, from.timeIntervalSince1970) == SQLITE_OK,
+                  sqlite3_bind_double(query, 2, to.timeIntervalSince1970) == SQLITE_OK else { throw Self.error(db) }
+            return try Self.decodeRows(query, as: T.self)
+        }
+    }
+
+    public func samples(since: Date) throws -> [StorageSample] {
+        // One earlier row per drive anchors its first interval. A row saved under a wrong date hides nothing else.
+        try Self.statement(db, """
+            SELECT payload FROM measurements WHERE source='live' AND (timestamp>=?1 OR id IN
+              (SELECT id FROM (SELECT id,max(timestamp) FROM measurements WHERE source='live' AND timestamp<?1
+                GROUP BY machine,device))) ORDER BY id
+            """) { query in
+            guard sqlite3_bind_double(query, 1, since.timeIntervalSince1970) == SQLITE_OK else { throw Self.error(db) }
+            return try Self.decodeRows(query, as: StorageSample.self)
         }
     }
 
@@ -900,7 +950,7 @@ public final class History {
         let type = attributes.st_mode & S_IFMT
         guard type == (isDirectory ? S_IFDIR : S_IFREG), attributes.st_uid == geteuid(),
               attributes.st_mode & 0o077 == 0, isDirectory || attributes.st_nlink == 1 else {
-            throw WritewakeError("History requires a private user-owned directory and regular, private database files")
+            throw WritewakeError("The history folder must belong to you and be closed to other users. Use chmod 700 on the folder and chmod 600 on history.sqlite3")
         }
     }
 

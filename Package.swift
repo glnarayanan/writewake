@@ -4,7 +4,11 @@ import PackageDescription
 let package = Package(
     name: "Writewake",
     platforms: [.macOS(.v15)],
-    products: [.executable(name: "writewake", targets: ["WritewakeCLI"])],
+    products: [
+        .executable(name: "writewake", targets: ["WritewakeCLI"]),
+        // The menu bar companion in companion/ reads history through this library.
+        .library(name: "WritewakeCore", targets: ["WritewakeCore"])
+    ],
     targets: [
         .systemLibrary(name: "CSQLite"),
         .target(name: "CProcess"),

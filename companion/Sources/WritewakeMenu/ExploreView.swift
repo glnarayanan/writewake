@@ -1,0 +1,237 @@
+import SwiftUI
+import WritewakeCore
+
+/// The window for looking closer: days, busy periods, apps and any custom period.
+struct ExploreView: View {
+    let store: Store
+    @Bindable var navigator: Navigator
+    @State private var choosing = false
+
+    var body: some View {
+        NavigationSplitView {
+            List(selection: $navigator.place) {
+                Label("Days", systemImage: "calendar").tag(Navigator.Place.days)
+                if let page = store.page {
+                    Section("Busy periods") {
+                        if page.events.isEmpty { Text("None recorded").foregroundStyle(.secondary) }
+                        ForEach(page.events) { event in EventLabel(event: event).tag(Navigator.Place.period(.event(event.id))) }
+                    }
+                    Section("Apps and services, 30 days") {
+                        ForEach(page.apps.prefix(15)) { app in
+                            HStack(spacing: 8) {
+                                SourceIcon(bundle: app.bundle, category: app.category, kind: app.kind, size: 16)
+                                Text(app.name).lineLimit(1)
+                                Spacer()
+                                Text(Readable.bytes(app.writtenBytes)).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .tag(Navigator.Place.app(app.name))
+                        }
+                    }
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 230, ideal: 260, max: 340)
+        } detail: {
+            detail
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Choose a period", systemImage: "calendar.badge.clock") { choosing = true }
+                            .labelStyle(.titleAndIcon)
+                            .popover(isPresented: $choosing, arrowEdge: .bottom) {
+                                PeriodPicker(since: store.page?.since) { from, to in
+                                    choosing = false
+                                    navigator.place = .period(.range(from, to))
+                                }
+                            }
+                    }
+                }
+        }
+        .frame(minWidth: 780, minHeight: 520)
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch store.phase {
+        case .loading: ProgressView().controlSize(.small)
+        case .empty: EmptyHistoryView().frame(maxWidth: 420)
+        case .failed(let message): FailedView(message: message) { store.refresh(force: true) }.frame(maxWidth: 460)
+        case .ready(let page):
+            switch navigator.place {
+            case .period(let period): InvestigationView(store: store, navigator: navigator, period: period).navigationTitle("What happened")
+            case .app(let name): AppView(store: store, navigator: navigator, name: name).navigationTitle(name)
+            case .days, nil: DaysView(page: page, navigator: navigator).navigationTitle("Days")
+            }
+        }
+    }
+}
+
+private struct EventLabel: View {
+    let event: ActivityEvent
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(Readable(locale: .current).moment(event.start)).lineLimit(1)
+                Text(event.topSources.isEmpty ? "No app detail" : event.topSources.prefix(2).joined(separator: ", "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Text(Readable.bytes(event.writtenBytes)).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct PeriodPicker: View {
+    let since: Date?
+    let choose: (Date, Date) -> Void
+    @State private var from = Date().addingTimeInterval(-3600)
+    @State private var to = Date()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Button("Last hour") { choose(Date().addingTimeInterval(-3600), Date()) }
+                Button("Today") { choose(Calendar.current.startOfDay(for: Date()), Date()) }
+                Button("Yesterday") {
+                    let today = Calendar.current.startOfDay(for: Date())
+                    choose(Calendar.current.date(byAdding: .day, value: -1, to: today) ?? today, today)
+                }
+            }
+            Divider()
+            let range = min(since ?? Date().addingTimeInterval(-86400), Date().addingTimeInterval(-60))...Date()
+            Form {
+                DatePicker("From", selection: $from, in: range)
+                DatePicker("To", selection: $to, in: range)
+            }
+            HStack {
+                if from >= to { Text("The end must be later").font(.caption).foregroundStyle(Style.warning) }
+                Spacer()
+                Button("Show") { choose(from, to) }.keyboardShortcut(.defaultAction).disabled(from >= to)
+            }
+        }
+        .padding(16)
+        .frame(width: 320)
+    }
+}
+
+private struct DaysView: View {
+    let page: Page
+    let navigator: Navigator
+
+    private func open(_ day: Date) { navigator.place = .period(.day(day)) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(page.overview.verdict).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    Text(summary).font(.title3).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                MonitorNotice(monitor: page.overview.monitor)
+                if !page.days.isEmpty {
+                    DayChart(days: DayBytes.span(page.days.map { DayBytes(day: $0.day, bytes: $0.writtenBytes) }, until: page.overview.asOf),
+                             usual: page.overview.usualDayBytes, height: 170, open: open)
+                    Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 0) {
+                        GridRow {
+                            Text("Day"); Text("Written").gridColumnAlignment(.trailing)
+                            Text("Swapping").gridColumnAlignment(.trailing); Text("Time awake").gridColumnAlignment(.trailing); Text("")
+                        }
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, 6)
+                        ForEach(page.days.reversed()) { day in
+                            Divider()
+                            GridRow {
+                                Button(Readable(locale: .current).day(day.day)) { open(day.day) }.buttonStyle(.link)
+                                Text(Readable.bytes(day.writtenBytes)).monospacedDigit().fontWeight(.medium)
+                                Text(day.swapBytes == 0 ? "None" : Readable.bytes(day.swapBytes)).monospacedDigit().foregroundStyle(.secondary)
+                                Text(Readable.duration(day.awakeSeconds)).monospacedDigit().foregroundStyle(.secondary)
+                                Text(day.complete ? "" : "Partly monitored").font(.caption).foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 6)
+                        }
+                    }
+                }
+                HealthDetails(health: page.overview.health)
+            }
+            .padding(28)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var summary: String {
+        guard let today = page.overview.todayBytes else { return "writewake compares readings taken five minutes apart." }
+        return "\(Readable.bytes(today)) written today." + (page.overview.usualDayBytes.map { " A usual day is \(Readable.bytes($0))." } ?? "")
+            + (page.overview.undatedNote.map { " " + $0 } ?? "")
+    }
+}
+
+private struct HealthDetails: View {
+    let health: SSDHealth
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("SSD health").font(.headline).accessibilityAddTraits(.isHeader)
+            HealthBadge(health: health)
+            ForEach(health.reasons, id: \.self) { Text($0) }
+            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
+                if let model = health.model { GridRow { Text("Drive").foregroundStyle(.secondary); Text(model) } }
+                if let used = health.percentageUsed { GridRow { Text("Rated life used").foregroundStyle(.secondary); Text("\(used)%") } }
+                if let bytes = health.lifetimeWrittenBytes { GridRow { Text("Written in its lifetime").foregroundStyle(.secondary); Text(Readable.bytes(bytes)) } }
+                if let daily = health.averageDailyBytes { GridRow { Text("Recent average").foregroundStyle(.secondary); Text("\(Readable.bytes(daily)) a day") } }
+            }
+            .monospacedDigit()
+            if let outlook = health.outlook { Text(outlook).foregroundStyle(.secondary) }
+        }
+    }
+}
+
+private struct AppView: View {
+    let store: Store
+    let navigator: Navigator
+    let name: String
+    @State private var page: AppPage?
+    @State private var loaded = false
+
+    var body: some View {
+        Group {
+            if let page { content(page) }
+            else if loaded { ContentUnavailableView("No recorded writes", systemImage: "app.dashed") }
+            else { ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity) }
+        }
+        .task(id: name) {
+            loaded = false
+            page = nil
+            let answer = await store.app(name)
+            guard !Task.isCancelled else { return }
+            page = answer
+            loaded = true
+        }
+    }
+
+    private func content(_ page: AppPage) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                HStack(spacing: 14) {
+                    SourceIcon(bundle: page.usage.bundle, category: page.usage.category, kind: page.usage.kind, size: 44)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(page.usage.name).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                        Text("\(Readable.bytes(page.usage.writtenBytes)) recorded over \(page.usage.daysSeen) day\(page.usage.daysSeen == 1 ? "" : "s")"
+                             + (page.usage.typicalDayBytes.map { ". Usually \(Readable.bytes($0)) a day." } ?? ".")).foregroundStyle(.secondary)
+                    }
+                }
+                if let note = page.usage.note { Text(note) }
+                DayChart(days: DayBytes.span(page.days, until: Date()), usual: page.usage.typicalDayBytes, tint: Style.first, height: 160,
+                         title: "Written each day") { navigator.place = .period(.day($0)) }
+                if !page.events.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Busy periods it led").font(.headline).accessibilityAddTraits(.isHeader)
+                        ForEach(page.events.prefix(8)) { event in
+                            EventButton(event: event) { navigator.place = .period(.event(event.id)) }.padding(.horizontal, 8)
+                        }
+                    }
+                }
+            }
+            .padding(28)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+    }
+}

@@ -196,7 +196,10 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
     var previousDevices: Set<String>?
     var lastMeasurements: [String: StorageSample] = [:]
     var awaitingFollowup: [UUID] = []
+    var followups: [(ids: [UUID], frame: NativeFrame)] = []
+    var lastPersistence = clock.now
     var iterations = 0
+    var polls = 0
     var peakMilliseconds = 0.0
     var peakCPUPercent = 0.0
     var pending: [NativeFrame] = []
@@ -210,8 +213,9 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
     func commit(_ samples: [StorageSample]) throws {
         var window = NativeWindow(pending, cadence: cadence)
         window?.collectorSession = session
-        try history.append(samples, nativeWindow: window)
+        try history.append(samples, nativeWindow: window, followups: followups)
         pending.removeAll(keepingCapacity: true)
+        followups.removeAll(keepingCapacity: true)
     }
 
     while pilot?.health.pausedReason == nil, !cancellation.cancelled, count.map({ iterations < $0 }) ?? true {
@@ -255,7 +259,7 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
         let system = NativeCollectors.system()
         let frame = try sampler.sample(devices: devices, system: system, discoveryIssue: discoveryIssue)
         if !awaitingFollowup.isEmpty {
-            do { try history.recordFollowups(awaitingFollowup, frame: frame) } catch { reportStorageError(error) }
+            followups.append((awaitingFollowup, frame))
             awaitingFollowup.removeAll(keepingCapacity: true)
         }
         if let pilot {
@@ -280,14 +284,12 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
                      process: ProcessContribution? = nil) -> Anomaly {
             let triggerStart = rule.periodStart ?? smart?.interval.start ?? block?.start ?? frame.intervalStart ?? frame.time
             let triggerEnd = rule.periodEnd ?? smart?.interval.end ?? frame.time
-            let preceding = sampler.recent.filter { $0.time <= triggerStart && $0.time < triggerEnd }
-            let during = sampler.recent.filter {
-                guard let start = $0.intervalStart else { return false }
-                return start >= triggerStart && $0.time <= triggerEnd
-            }
+            // The window timeline already covers the lead-up, so keep only a few minutes here.
+            let preceding = sampler.recent.filter { $0.time <= triggerStart && $0.time < triggerEnd }.suffix(6)
+            let during = sampler.recent.filter { $0.mostlyInside(triggerStart, triggerEnd) }
             return Anomaly(id: UUID(), machine: history.machine, reason: rule.rule, trigger: block, smartTrigger: smart,
                            thresholdBytesPerSecond: rule.units == "bytes/second" ? rule.threshold : 0,
-                           preceding: preceding, triggering: frame, triggeringWindow: during,
+                           preceding: Array(preceding), triggering: frame, triggeringWindow: during,
                            detection: rule, process: process,
                            captureDisposition: automatic ? "See linked diagnostic result" : "Automatic diagnostics disabled",
                            smartCheckpoints: lastMeasurements.values.sorted { $0.device < $1.device })
@@ -300,7 +302,11 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
         for (process, rule) in detector.process(frame, cadence: cadence) {
             anomalies.append(anomaly(rule, process: process))
         }
+        var firstInterval = false
         if start >= nextSMART {
+            // Two polls make the first measured interval. Save it at once, so a new install shows numbers in minutes.
+            polls += 1
+            firstInterval = polls == 2
             var samples = measure(history, devices: devices, provider: provider, system: system,
                                   expectedInterval: Double(smartCadence))
             for index in samples.indices { samples[index].collectorSession = session }
@@ -313,10 +319,21 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
             }
             buffered.append(contentsOf: samples)
             latestPollComplete = smartOkay
-            nextSMART = start.advanced(by: .seconds(smartCadence))
+            nextSMART = nextTick(after: start, seconds: smartCadence, now: clock.now)
+            // Evaluate rules now, while the native frames for this interval are still in memory.
+            for sample in samples {
+                lastMeasurements[sample.device] = sample
+                guard let interval = precedingSMART[sample.device, default: SMARTWriteChain()].observe(sample)
+                else { continue }
+                for rule in detector.smart(interval, device: sample.device) {
+                    anomalies.append(anomaly(rule, smart: .init(device: sample.device, interval: interval)))
+                }
+            }
         }
+        // Save soon after an incident starts, so its evidence is readable while it still matters.
+        let urgent = !anomalies.isEmpty && start >= lastPersistence.advanced(by: .seconds(PilotPolicy.urgentSeconds))
         // Commit after waking so status reflects post-wake samples without waiting a full batch.
-        if start >= nextPersistence || woke {
+        if start >= nextPersistence || woke || urgent || firstInterval {
             let samples = buffered
             let smartOkay = latestPollComplete ?? false
             buffered.removeAll(keepingCapacity: true)
@@ -325,19 +342,12 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
             do {
                 try commit(samples)
                 if let pilot { pilot.health.persisted(native: frame.issue == nil, smart: smartOkay, now: pilot.now) }
-                for sample in samples {
-                    lastMeasurements[sample.device] = sample
-                    guard let interval = precedingSMART[sample.device, default: SMARTWriteChain()].observe(sample)
-                    else { continue }
-                    for rule in detector.smart(interval, device: sample.device) {
-                        anomalies.append(anomaly(rule, smart: .init(device: sample.device, interval: interval)))
-                    }
-                }
             } catch {
                 // Preserve the next endpoint delta but withhold its rate after lost polls.
                 if !samples.isEmpty { session = UUID() }
                 reportStorageError(error)
             }
+            lastPersistence = start
             nextPersistence = start.advanced(by: .seconds(PilotPolicy.persistSeconds))
         }
         var capturedThisFrame = false
@@ -384,10 +394,10 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
             let CPUmilliseconds = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - CPU) / 1e6
             peakCPUPercent = max(peakCPUPercent, CPUmilliseconds / milliseconds * 100)
         }
-        nextNative = start.advanced(by: .seconds(cadence))
+        nextNative = nextTick(after: start, seconds: cadence, now: clock.now)
         iterations += 1
     }
-    if !pending.isEmpty || !buffered.isEmpty {
+    if !pending.isEmpty || !buffered.isEmpty || !followups.isEmpty {
         do {
             try commit(buffered)
             if let pilot { pilot.health.persisted(native: true, smart: latestPollComplete ?? false, now: pilot.now) }
@@ -395,6 +405,12 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
     }
     try pilot?.finish()
     return (iterations, peakMilliseconds, peakCPUPercent, replaced)
+}
+
+/// If the Mac slept during an iteration, start a fresh cadence instead of sampling twice in a row.
+func nextTick(after start: ContinuousClock.Instant, seconds: Int, now: ContinuousClock.Instant) -> ContinuousClock.Instant {
+    let planned = start.advanced(by: .seconds(seconds))
+    return planned > now ? planned : now.advanced(by: .seconds(seconds))
 }
 
 /// Device and inode of the file a path resolves to, following symlinks.

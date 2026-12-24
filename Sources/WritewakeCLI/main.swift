@@ -51,9 +51,9 @@ func measure(_ history: History, devices: [Device], provider: SmartctlProvider?,
     let groups = Dictionary(grouping: devices.filter(\.monitored), by: \.id)
     for (_, group) in groups.sorted(by: { ($0.key ?? "") < ($1.key ?? "") }) {
         guard group.count == 1, let device = group.first, let id = device.id else { continue }
-        let time = Date()
-        let continuous = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
-        let awake = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        var time = Date()
+        var continuous = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+        var awake = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         var smart: SMART?
         var issue: String?
         if let provider {
@@ -65,6 +65,12 @@ func measure(_ history: History, devices: [Device], provider: SmartctlProvider?,
             }
         } else {
             issue = "smartctl unavailable. Install smartmontools and add its bin directory to PATH."
+        }
+        // The Mac can sleep while smartctl runs. The counters then belong to the later moment.
+        let after = (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW), clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
+        if after.0 - continuous > after.1 - awake + 2_000_000_000 {
+            (continuous, awake) = after
+            time = Date()
         }
         measurements.append(StorageSample(machine: history.machine, device: id, time: time, source: "live",
                                         boot: boot, continuous: continuous, awake: awake, smart: smart,
@@ -86,7 +92,7 @@ func collect(_ history: History, devices: [Device], provider: SmartctlProvider?,
 private func show(_ reports: [DeviceReport], status: Bool) {
     if reports.isEmpty { Terminal.line("No matching measurements") }
     for row in reports {
-        Terminal.heading("Device \(row.device) on \(row.machine)")
+        Terminal.heading("\((row.latestSMART ?? row.latestCheckpoint)?.smart?.model ?? "SSD")  •  \(row.device.prefix(12))  •  host \(row.machine.prefix(8))")
         if let live = row.latestLive { Terminal.line("  Last collection: \(Terminal.timestamp(live.time))") }
         if let last = row.latestSMART, let smart = last.smart {
             Terminal.line("  Last SMART counters: \(Terminal.timestamp(last.time))")
@@ -147,7 +153,7 @@ private func discover(state: URL, doctor: Bool, json: Bool) throws {
     do { devices = try APFS.attaching(APFS.inventory(), to: registry) }
     catch { failures.append(error.localizedDescription + "; using registry topology") }
     let visible = context == nil ? devices.map { $0.withoutHistoryID() } : devices
-    if !json && context == nil {
+    if !json && context == nil && !doctor {
         Terminal.line("No history yet. Device IDs become available after writewake sample. Use --state DIRECTORY for an existing history.")
     }
     if !doctor {
@@ -180,16 +186,34 @@ private func discover(state: URL, doctor: Bool, json: Bool) throws {
                         diagnostics: "fs_usage requires separately authorized privileged execution")
     if json { try emit(result) }
     else {
-        print(result.os)
-        print("smartctl: " + (result.smartctlFound ? "found" : result.smartctlInstall))
-        let integrity = result.sqliteIntegrity.map { $0 ? "ok" : "failed" } ?? "not checked (no history)"
-        Terminal.line("Physical devices: \(devices.count)  SQLite integrity: \(integrity)")
-        for (disk, sample) in smart.sorted(by: { $0.key < $1.key }) {
-            print("\(disk): \(sample.counters.count) NVMe fields; smartctl exit \(sample.exitStatus)")
+        func check(_ ok: Bool, _ good: String, _ bad: String) {
+            Terminal.text([(ok ? "OK    " : "FIX   ", ok ? .good : .warning), (ok ? good : bad, .plain)])
         }
-        if let coverage = result.processCoverage { print("Readable processes: \(coverage.readable)/\(coverage.listed)") }
-        for failure in failures { Terminal.line(failure) }
-        print(result.diagnostics)
+        Terminal.heading("writewake doctor")
+        let monitored = devices.filter(\.monitored)
+        check(!monitored.isEmpty, "Internal SSD found: \(monitored.compactMap(\.model).joined(separator: ", "))", "No internal SSD was found")
+        check(result.smartctlFound, "smartctl is installed", "smartctl is missing, so SSD health and lifetime counters are unavailable. Install smartmontools, for example with brew install smartmontools, and put smartctl on PATH")
+        if result.smartctlFound {
+            let ready = monitored.contains { smart[$0.bsdName]?.counters["data_units_written"] != nil }
+            check(ready, "The SSD reports its counters", "The SSD did not report its write counter")
+        }
+        check(result.sqliteIntegrity != false, result.sqliteIntegrity == nil ? "No history yet, so there is nothing to check" : "History is readable and intact",
+              "History failed its integrity check. Keep a copy and see docs/service.md")
+        if let history = try History.existing(in: state) {
+            let insights = try Insights(history, directory: state, readable: Terminal.readable)
+            let lines = monitorLines(insights.monitor, insights)
+            check(insights.monitor.isHealthy, lines[0], lines[0])
+            for line in lines.dropFirst() { Terminal.line("      " + line) }
+            if insights.monitor.state == .running {
+                Terminal.line("      Exit status 75 in launchctl or brew services means the watcher restarted itself after an upgrade. It is not a failure.")
+            }
+        } else { check(false, "", "Monitoring has not started. Start it with brew services start writewake, or see writewake setup") }
+        for failure in failures { check(false, "", failure) }
+        print()
+        if let coverage = result.processCoverage {
+            Terminal.line("macOS lets writewake read \(coverage.readable) of \(coverage.listed) processes directly. Totals for the rest come from macOS's own per-app accounting.")
+        }
+        Terminal.line("\(result.os). Optional tracing with writewake capture needs an administrator, and nothing else does.")
     }
 }
 
@@ -223,12 +247,19 @@ private func run() throws {
         try Guide.show(command, json: json)
         return
     }
+    Terminal.utc = args.flag("--utc")
     if command == "overview" || command == "health" {
         let json = args.flag("--json")
+        let details = command == "overview" && args.flag("--details")
         let path = try args.option("--state")
         try args.done()
         guard path?.isEmpty != true else { throw WritewakeError("Supply a directory after --state") }
-        try overview(path.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? defaultState(), json: json, healthOnly: command == "health")
+        let directory = try path.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? defaultState()
+        if json, requested == "summary" {
+            try emit(Insights(History(reading: directory), directory: directory, readable: Terminal.readable).overview())
+            return
+        }
+        try overview(directory, json: json, healthOnly: command == "health", details: details)
         return
     }
     if command == "process-probe" {
@@ -300,7 +331,8 @@ private func run() throws {
     let pilot = command == "watch" && args.flag("--pilot")
     let managed = command == "watch" && args.flag("--launchd")
     let explicitProvider = command == "watch" ? try args.option("--smartctl") : nil
-    let known = ["doctor", "devices", "sample", "status", "report", "import", "export", "watch", "anomalies", "processes", "incidents", "inspect", "capture", "pause", "resume", "prune", "backup"]
+    let known = ["doctor", "devices", "sample", "status", "report", "import", "export", "watch", "anomalies", "processes", "incidents", "inspect", "capture", "pause", "resume", "prune", "backup",
+                 "events", "investigate", "apps"]
     guard known.contains(command) else { throw WritewakeError("Unknown command: " + command) }
     let stateOption = try args.option("--state")
     guard stateOption?.isEmpty != true else { throw WritewakeError("Supply a directory after --state") }
@@ -388,8 +420,51 @@ private func run() throws {
         }
         if json { try emit(reports) }
         else {
-            if command == "status" { Terminal.line("Monitoring  " + (try monitoringSummary(state))) }
+            if FileManager.default.fileExists(atPath: state.appendingPathComponent(".pilot-state").path) {
+                Terminal.line("Monitoring  " + (try monitoringSummary(state)))
+            } else {
+                let span = since.map { Date().timeIntervalSince($0) / 86400 } ?? 36500
+                let insights = try Insights(history, directory: state, lookbackDays: max(30, min(36500, Int(span) + 1)), readable: Terminal.readable)
+                if command == "status" { for line in monitorLines(insights.monitor, insights) { Terminal.line(line) }; print() }
+                else if device == nil { daysPage(insights, since: since) }
+            }
             show(reports, status: command == "status")
+        }
+    case "events":
+        let days = try takeInt(&args, "--days", 14)
+        try args.done()
+        guard (1...365).contains(days) else { throw WritewakeError("Use --days 1 through 365") }
+        let insights = try Insights(openHistory(), directory: state, lookbackDays: max(30, days), readable: Terminal.readable)
+        let since = insights.now.addingTimeInterval(-Double(days) * 86400)
+        let rows = Array(insights.events.filter { $0.end >= since }.reversed())
+        if json { try emit(rows) } else { eventsPage(insights, rows, days: days) }
+    case "investigate":
+        let from = try args.option("--from"), to = try args.option("--to"), last = try args.option("--last")
+        let target = args.values.isEmpty ? nil : args.values.joined(separator: " ")
+        guard target?.hasPrefix("--") != true else { throw WritewakeError("Unexpected argument: " + args.values[0]) }
+        guard [target != nil, from != nil || to != nil, last != nil].filter({ $0 }).count <= 1 else {
+            throw WritewakeError("Choose one period, by ID, by --from and --to, or by --last")
+        }
+        let insights = try Insights(openHistory(), directory: state, lookbackDays: 365, readable: Terminal.readable)
+        let result = try investigate(insights, target: target, from: from, to: to, last: last)
+        if json { try emit(result) } else { investigationPage(result, insights) }
+    case "apps":
+        let requestedDays = try args.option("--days")
+        guard let days = Int(requestedDays ?? "1"), (1...30).contains(days) else { throw WritewakeError("Use --days 1 through 30") }
+        let name = args.values.joined(separator: " ")
+        guard !name.hasPrefix("--") else { throw WritewakeError("Unexpected argument: " + args.values[0]) }
+        let insights = try Insights(openHistory(), directory: state, readable: Terminal.readable)
+        let since = insights.now.addingTimeInterval(-Double(name.isEmpty || requestedDays != nil ? days : 30) * 86400)
+        var apps = insights.apps(from: since)
+        if !name.isEmpty {
+            let exact = apps.filter { $0.name.compare(name, options: .caseInsensitive) == .orderedSame }
+            apps = exact.isEmpty ? apps.filter { $0.name.localizedCaseInsensitiveContains(name) } : exact
+            guard let app = apps.first else { throw WritewakeError("No recorded writes by \"\(name)\". Run writewake apps to see names.") }
+            if json { try emit([app]) } else { appPage(insights, app) }
+        } else if json { try emit(apps) }
+        else {
+            let totals = insights.totals(from: since)
+            appsPage(insights, apps, swap: totals.swap, total: totals.written, days: days)
         }
     case "import":
         guard args.values.count == 1 else { throw WritewakeError("Provide one import file") }
@@ -456,7 +531,10 @@ private func run() throws {
             if json { try emit(result) }
             else {
                 print("\(result.windows) windows; contributor totals are lower bounds")
-                for row in result.contributors { Terminal.line("\(row.writtenBytes) bytes  \(row.label)") }
+                for row in result.contributors {
+                    let label = row.label == "Unresolved application" ? "Programs that are not apps" : row.label
+                    Terminal.line("\(Terminal.bytes(row.writtenBytes))  \(label)")
+                }
             }
         } else {
             let window = try history.latestNativeWindow()
@@ -465,14 +543,14 @@ private func run() throws {
                 print("Observed \(window.frames) process frames through \(Terminal.timestamp(window.end))")
                 print("Last frame readable: \(window.latestCoverage.readable)/\(window.latestCoverage.listed)")
                 for writer in window.contributors {
-                    Terminal.line("\(writer.observedWriteBytes) bytes  \(writer.application ?? writer.name ?? "PID " + String(writer.pid))")
+                    Terminal.line("\(Terminal.bytes(writer.observedWriteBytes))  \(writer.application ?? writer.name ?? "PID " + String(writer.pid))")
                 }
             } else { print("No persisted native process observations") }
         }
     case "anomalies":
         try args.done()
         let rows = try openHistory().anomalies()
-        if !json && !rows.isEmpty { Terminal.line("Use writewake inspect ID for trigger evidence. Rules may overlap.") }
+        if !json && !rows.isEmpty { Terminal.line("Several rules can fire for one burst. writewake events groups them. Use writewake inspect ID for one rule's evidence.") }
         if json { try emit(rows) }
         else if rows.isEmpty { print("No recorded anomalies.") }
         else { for row in rows { Terminal.line("\(Terminal.timestamp(row.end))  \(row.id)  \(row.reason)") } }
@@ -495,6 +573,12 @@ private func run() throws {
         if json { try emit(IncidentDetail(anomaly: anomaly, captures: captures, nextObservation: followup)) }
         else {
             if let anomaly { describe(anomaly) }
+            if let anomaly {
+                let insights = try Insights(history, directory: state, lookbackDays: 365, readable: Terminal.readable)
+                if let event = insights.event(near: anomaly.observed) {
+                    Terminal.line("Part of the busy period \(insights.readable.range(event.start, event.end)). Run writewake investigate \(event.id).")
+                }
+            }
             if let followup { print("Next native observation: \(Terminal.timestamp(followup.time))") }
             for capture in captures { describe(capture) }
         }
@@ -602,6 +686,51 @@ private func run() throws {
     }
 }
 
+
+/// Turns what a person typed into a period.
+private func investigate(_ insights: Insights, target: String?, from: String?, to: String?, last: String?) throws -> Investigation {
+    func date(_ text: String) throws -> Date {
+        guard let date = insights.parse(text) else {
+            throw WritewakeError("Cannot read the time \"\(text)\". Use 14:05, yesterday, 2026-12-24 or \"2026-12-24 14:05\"")
+        }
+        return date
+    }
+    if let last {
+        guard let unit = last.last, let seconds = ["m": 60.0, "h": 3600, "d": 86400][String(unit).lowercased()],
+              let count = Double(last.dropLast()), count > 0, count * seconds <= 366 * 86400 else {
+            throw WritewakeError("Use --last with a number and m, h or d, such as 90m, 2h or 3d")
+        }
+        return try insights.investigate(from: insights.now.addingTimeInterval(-count * seconds), to: insights.now)
+    }
+    if from != nil || to != nil {
+        guard let from else { throw WritewakeError("Supply --from with --to") }
+        let start = try date(from)
+        var end = try to.map(date) ?? insights.now
+        // 23:00 to 01:00 crosses midnight.
+        if end <= start, let to, to.contains(":"), to.count == 5 { end = end.addingTimeInterval(86400) }
+        return try insights.investigate(from: start, to: end)
+    }
+    let target = target ?? "latest"
+    if ["latest", "last"].contains(target.lowercased()) {
+        guard let event = insights.events.last else {
+            throw WritewakeError("No busy periods are recorded. Look at any period with --last 2h or --from and --to")
+        }
+        return try insights.investigate(event)
+    }
+    if let id = UUID(uuidString: target) {
+        guard let anomaly = try insights.anomaly(id) else { throw WritewakeError("No alert has that ID") }
+        if let event = insights.event(near: anomaly.observed) { return try insights.investigate(event) }
+        return try insights.investigate(from: anomaly.observed.addingTimeInterval(-900), to: anomaly.observed.addingTimeInterval(300))
+    }
+    let day = ["today", "yesterday"].contains(target.lowercased()) || target.wholeMatch(of: /\d{4}-\d{2}-\d{2}/) != nil
+    if !day, let event = insights.event(target) { return try insights.investigate(event) }
+    let moment = try date(target)
+    if day {
+        let end = insights.readable.calendar.date(byAdding: .day, value: 1, to: moment) ?? insights.now
+        return try insights.investigate(from: moment, to: end)
+    }
+    return try insights.investigate(from: moment.addingTimeInterval(-900), to: moment.addingTimeInterval(900))
+}
 
 private func defaultState() throws -> URL {
     try StateDirectory.resolve(support: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support"))

@@ -40,7 +40,7 @@ enum StorageMode {
         guard sqlite3_file_control(connection, "main", SQLITE_FCNTL_FILE_POINTER, &file) == SQLITE_OK,
               let file, let read = file.pointee.pMethods?.pointee.xRead,
               read(file, &versions, 2, 18) == SQLITE_OK, versions == [1,1] || versions == [2,2] else {
-            throw WritewakeError("Cannot inspect the SQLite journal format. Verify the history backup.")
+            throw WritewakeError("The history file is damaged or was not made by writewake. Nothing was changed. Stop the watcher, then restore a backup, or move the whole history folder aside and start the watcher again for a new history.")
         }
         return versions == [2,2]
     }

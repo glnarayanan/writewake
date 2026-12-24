@@ -25,6 +25,9 @@ step 'Swift tests'
 # The replay measures whole-process writes, so it runs alone in its own step below.
 env -u WRITEWAKE_RESOURCE_TEST "${swift_test[@]}"
 
+step 'Companion tests'
+"${swift_test[@]}" --package-path companion
+
 step 'Release build'
 swift build -c release
 bin="$(swift build -c release --show-bin-path)"

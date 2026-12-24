@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0 · From monitoring to diagnosis
+
+- `writewake` now answers first: is the SSD healthy, is today normal, who wrote most, when were the busy periods.
+- New `writewake events` lists busy periods, with overlapping rule hits merged. `writewake investigate` explains one of them or any period: when, who, how much was memory swapping, similar periods, what stays unexplained and what to do. `writewake apps` ranks apps and shows one app's days.
+- Writes are attributed to apps with their helpers, system services and memory swapping. In a test burst, 99.99% of the SSD's writes were matched. 0.1 missed services of other users and helpers that quit between samples.
+- Incidents carry the time they happened. 0.1 ran SMART rules at the 15-minute save, so it could report a burst up to 19 minutes late beside unrelated processes.
+- Sleep no longer causes smartctl timeouts, and two polls moments apart no longer raise a false alert.
+- Monitoring status now works for the Homebrew service. 0.1 always said "unverified".
+- A new watcher saves its first numbers after about five minutes instead of 15.
+- Times are local and sizes readable. Add `--utc` for UTC. `writewake doctor` names a fix for each problem.
+- `overview --json` now says `on` in its `monitoring` field while a watcher runs. It still starts with `unverified` otherwise.
+- The previous overview is now `writewake overview --details`. JSON output of existing commands keeps its fields.
+- The history format is unchanged. Older periods open in the new views with the detail they hold.
+- An optional menu bar companion can be built from source. It is not part of this release.
+
+Upgrade with `brew update && brew upgrade writewake`. The service restarts itself.
+
 ## 0.1.4 · Upgrade check fix
 
 - The upgrade check compares the executable's device and inode as signed values. 0.1.3 converted the device number to an unsigned value, which would crash on a negative device ID. macOS internal disks use positive IDs, so 0.1.3 works in practice.
