@@ -73,7 +73,14 @@ final class SourceSampler {
             var bytes: UInt64 = 0
             if writewake_coalition_written(id, &bytes) == 0 { current[id] = bytes }
         }
+        // A service that just quit keeps its total for a while. Read it once more for the last bytes.
+        for id in (previous ?? [:]).keys where members[id] == nil {
+            var bytes: UInt64 = 0
+            if writewake_coalition_written(id, &bytes) == 0 { current[id] = bytes }
+        }
         guard !current.isEmpty else { previous = nil; return nil }
+        // Remember names while the processes still run. App bundles take longer to read, so they wait until needed.
+        for (id, pids) in members where labels[id] == nil && current[id] != nil { labels[id] = Self.label(pids, quick: true) }
         defer {
             previous = current
             highest = max(highest, current.keys.max() ?? 0)
@@ -91,7 +98,9 @@ final class SourceSampler {
         return (Array(ActivitySource.merged(rows).prefix(Self.retained)), deltas.values.reduce(0, +))
     }
 
-    private static func label(_ pids: [Int32]) -> Label {
+    private static func label(_ pids: [Int32]) -> Label { label(pids, quick: false)! }
+
+    private static func label(_ pids: [Int32], quick: Bool) -> Label? {
         let pids = pids.sorted()
         if pids.first == 1 { return Label(name: "macOS kernel", kind: .kernel, bundle: nil) }
         var fallback: Label?
@@ -105,6 +114,7 @@ final class SourceSampler {
             let path = String(decoding: buffer.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
             let own = uid == getuid()
             if let app = NativeSampler.applicationBundle(in: path) {
+                if quick { return nil }
                 let system = !own || path.hasPrefix("/System/") || path.hasPrefix("/usr/")
                 return Label(name: app.name, kind: system ? .system : .app, bundle: Bundle(url: app.url)?.bundleIdentifier)
             }

@@ -55,8 +55,20 @@ public struct Overview: Codable, Sendable {
     public let apps: [AppUsage]
     /// Share of the last 24 hours that the listed apps, services and swap account for.
     public let explainedShare: Double?
+    /// Apps wrote clearly more than the SSD recorded, so other disks are among their totals.
+    public let includesOtherDisks: Bool
+    /// Written while monitoring was off, across more than one day or the last 24 hours. In no total above.
+    public let undatedBytes: UInt64?
+    public let undatedSince: Date?
     public let swapBytes: UInt64
     public let events: [ActivityEvent]
+
+    /// Shared words, so both interfaces explain it the same way.
+    public var undatedNote: String? {
+        undatedBytes.flatMap { $0 < 100_000_000 ? nil
+            : "Another \(Readable.bytes($0)) was written while monitoring was off or the Mac restarted. Its day is unknown, so it is not counted here." }
+    }
+    public static let otherDisksNote = "Apps wrote more than the SSD recorded, so some of this probably went to other disks."
 }
 
 /// Answers questions about one history. It loads the evidence once and only reads.
@@ -80,8 +92,9 @@ public final class Insights {
         self.now = now
         self.lookbackDays = lookbackDays
         let since = now.addingTimeInterval(-Double(lookbackDays) * 86400)
-        samples = try history.samples(since: since)
-        windows = try history.windows(since: since, limit: 100_000).reversed()
+        // Clock changes can save a reading in the future, or a batch that ends before it starts.
+        samples = try history.samples(since: since).filter { $0.time <= now.addingTimeInterval(300) }
+        windows = try history.windows(since: since, limit: 100_000).reversed().filter { $0.end > $0.start && $0.end <= now.addingTimeInterval(300) }
         marks = try history.anomalyMarks(since: since)
         slices = ActivityBuilder.slices(samples, windows: windows)
         monitor = .evaluate(latest: samples.last, lastWindowEnd: windows.last?.end,
@@ -91,6 +104,18 @@ public final class Insights {
 
     public var recordedSince: Date? { slices.first?.start }
     public var recordedUntil: Date? { slices.last?.end }
+    /// Older readings are kept as hourly totals, which can hide a short burst.
+    var detailedSince: Date? {
+        slices.last { !$0.unmonitored && ($0.awake ?? 0) > 900 }?.end ?? recordedSince
+    }
+
+    /// Writes from a stretch without monitoring that covers several days, so no day can claim them.
+    public func undated(from: Date) -> (bytes: UInt64, start: Date, end: Date)? {
+        let calendar = readable.calendar
+        let loose = slices.filter { $0.unmonitored && $0.end > from && !calendar.isDate($0.start, inSameDayAs: $0.end) && $0.bytes > 0 }
+        guard let first = loose.first, let last = loose.last else { return nil }
+        return (loose.reduce(0) { $0 + $1.bytes }, first.start, max(first.end, last.end))
+    }
 
     // MARK: Usual activity
 
@@ -125,8 +150,9 @@ public final class Insights {
         let elapsed = now.timeIntervalSince(readable.calendar.startOfDay(for: now))
         let rows = otherDays(now, now)
         guard rows.count >= 5 else { return nil }
+        let known = slices.filter { !$0.unmonitored || readable.calendar.isDate($0.start, inSameDayAs: $0.end) }
         return Baseline(bytes: rows.map { day in
-            slices.reduce(0) { total, slice in
+            known.reduce(0) { total, slice in
                 let offset = slice.anchor.timeIntervalSince(day.day)
                 return offset >= 0 && offset < elapsed ? total + Double(slice.bytes) : total
             }
@@ -162,7 +188,7 @@ public final class Insights {
 
     func woke(before date: Date) -> Bool {
         slices.contains { slice in
-            guard slice.slept else { return false }
+            guard slice.slept, !slice.unmonitored else { return false }
             let wake = slice.activeStart
             return wake <= date.addingTimeInterval(1) && date.timeIntervalSince(wake) <= 600
         }
@@ -256,7 +282,8 @@ public final class Insights {
         var rows: [SourceRow] = []
         var span: ClosedRange<Date>?
         func extend(_ start: Date, _ end: Date) {
-            span = min(span?.lowerBound ?? start, start)...max(span?.upperBound ?? end, end)
+            let low = min(start, end), high = max(start, end)
+            span = min(span?.lowerBound ?? low, low)...max(span?.upperBound ?? high, high)
         }
         let middle = from.addingTimeInterval(to.timeIntervalSince(from) / 2)
         for window in windows where window.end > from && window.start < to {
@@ -300,7 +327,10 @@ public final class Insights {
     func sourceHistory(where include: (NativeWindow) -> Bool = { _ in true }) -> [String: SourceHistory] {
         var result: [String: SourceHistory] = [:]
         for window in windows where include(window) {
-            let rows = window.activity.map { $0.sources.map { Self.row($0.name, kind: $0.kind, bundle: $0.bundle, bytes: $0.writtenBytes) } }
+            let rows = window.activity.map { activity in
+                Self.separatingSwap(activity.sources.map { Self.row($0.name, kind: $0.kind, bundle: $0.bundle, bytes: $0.writtenBytes) },
+                                    swap: activity.swapBytes)
+            }
                 ?? Self.rows(window.contributors)
             let day = readable.calendar.startOfDay(for: window.end)
             for row in rows where row.bytes > 0 {
@@ -322,10 +352,15 @@ public final class Insights {
         })
     }
 
+    /// Per-app totals cover every disk. Clearly more than the SSD's own count means other disks took part.
+    static func exceeds(_ attributed: UInt64, measured: UInt64) -> Bool {
+        attributed > measured + max(measured / 10, 50_000_000)
+    }
+
     public func apps(from: Date, to: Date? = nil) -> [AppUsage] {
         let end = to ?? now
         let past = sourceHistory(), today = readable.calendar.startOfDay(for: now)
-        let swap = slices.filter { $0.anchor >= from && $0.anchor <= end }.reduce(0) { $0 + ($1.swap ?? 0) }
+        let swap = slices.filter { $0.dated(from: from) && $0.anchor <= end }.reduce(0) { $0 + ($1.swap ?? 0) }
         return Self.separatingSwap(usage(from: from, to: end).rows, swap: swap).map { row in
             let entry = past[row.title]
             return AppUsage(name: row.title, kind: row.kind, category: row.category, note: row.note, bundle: row.bundle,
@@ -336,7 +371,7 @@ public final class Insights {
 
     public func totals(from: Date, to: Date? = nil) -> (written: UInt64, swap: UInt64) {
         slices.reduce(into: (0, 0)) { total, slice in
-            guard slice.anchor >= from, slice.anchor <= to ?? now else { return }
+            guard slice.dated(from: from), slice.anchor <= to ?? now else { return }
             total.0 += slice.bytes
             total.1 += slice.swap ?? 0
         }
@@ -390,9 +425,9 @@ public final class Insights {
 
     public func overview() -> Overview {
         let today = readable.calendar.startOfDay(for: now), dayAgo = now.addingTimeInterval(-86400)
-        let recent = slices.filter { $0.anchor >= dayAgo }
+        let recent = slices.filter { $0.dated(from: dayAgo) }
         let last24 = recent.reduce(0) { $0 + $1.bytes }
-        let written = slices.filter { $0.anchor >= today }.reduce(0) { $0 + $1.bytes }
+        let written = slices.filter { $0.dated(from: today) }.reduce(0) { $0 + $1.bytes }
         let swap = recent.reduce(0) { $0 + ($1.swap ?? 0) }
         let usualDay = baseline(outside: now, now), byNow = baselineByNow()
         var level: ActivityLevel = .learning
@@ -403,7 +438,9 @@ public final class Insights {
             if level == .high, usualDay.level(Double(written)) == .veryHigh { level = .veryHigh }
         }
         let apps = apps(from: dayAgo)
-        let explained = Double(apps.reduce(0) { $0 + $1.writtenBytes } + swap)
+        let explained = apps.reduce(0) { $0 + $1.writtenBytes } + swap
+        let spills = Self.exceeds(explained, measured: last24)
+        let undated = slices.filter { $0.unmonitored && $0.end > dayAgo && !$0.dated(from: today) && $0.bytes > 0 }
         let verdict: String
         switch level {
         case _ where slices.isEmpty: verdict = monitor.isHealthy ? "Your first numbers appear about five minutes after monitoring starts" : "No writes are recorded yet"
@@ -417,7 +454,9 @@ public final class Insights {
                         last24HoursBytes: slices.isEmpty ? nil : last24, todayBytes: slices.isEmpty ? nil : written,
                         usualByNowBytes: byNow.map { UInt64($0.median) }, usualDayBytes: usualDay.map { UInt64($0.median) },
                         level: level, verdict: verdict, days: Array(days.suffix(14)), apps: Array(apps.prefix(12)),
-                        explainedShare: last24 == 0 || apps.isEmpty ? nil : min(1, explained / Double(last24)),
+                        explainedShare: last24 == 0 || apps.isEmpty || spills ? nil : min(1, Double(explained) / Double(last24)),
+                        includesOtherDisks: spills, undatedBytes: undated.isEmpty ? nil : undated.reduce(0) { $0 + $1.bytes },
+                        undatedSince: undated.first?.start,
                         swapBytes: swap, events: events.filter { $0.end >= now.addingTimeInterval(-7 * 86400) }.reversed())
     }
 }

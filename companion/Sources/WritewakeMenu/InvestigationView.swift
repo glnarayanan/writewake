@@ -18,7 +18,11 @@ struct InvestigationView: View {
             case .success(let result): InvestigationPage(result: result, navigator: navigator)
             }
         }
-        .task(id: TaskKey(period: period, refreshed: store.refreshed)) { result = await store.investigate(period) }
+        .task(id: TaskKey(period: period, refreshed: store.refreshed)) {
+            let answer = await store.investigate(period)
+            // A slower answer for another period must not replace this one.
+            if !Task.isCancelled { result = answer }
+        }
         .onChange(of: period) { result = nil }
     }
 

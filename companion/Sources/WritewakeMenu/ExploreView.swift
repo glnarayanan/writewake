@@ -160,6 +160,7 @@ private struct DaysView: View {
     private var summary: String {
         guard let today = page.overview.todayBytes else { return "writewake compares readings taken five minutes apart." }
         return "\(Readable.bytes(today)) written today." + (page.overview.usualDayBytes.map { " A usual day is \(Readable.bytes($0))." } ?? "")
+            + (page.overview.undatedNote.map { " " + $0 } ?? "")
     }
 }
 
@@ -195,7 +196,14 @@ private struct AppView: View {
             else if loaded { ContentUnavailableView("No recorded writes", systemImage: "app.dashed") }
             else { ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
-        .task(id: name) { loaded = false; page = await store.app(name); loaded = true }
+        .task(id: name) {
+            loaded = false
+            page = nil
+            let answer = await store.app(name)
+            guard !Task.isCancelled else { return }
+            page = answer
+            loaded = true
+        }
     }
 
     private func content(_ page: AppPage) -> some View {

@@ -47,7 +47,7 @@ func monitorLines(_ status: MonitorStatus, _ insights: Insights?) -> [String] {
 }
 
 func overviewPage(_ insights: Insights, utc: Bool) {
-    let page = insights.overview(), readable = insights.readable
+    let page = insights.overview()
     Terminal.heading("writewake")
     print()
     let health = page.health
@@ -65,6 +65,7 @@ func overviewPage(_ insights: Insights, utc: Bool) {
     if let today = page.todayBytes {
         row("Today", Readable.bytes(today), page.usualByNowBytes.map { "  usually \(Readable.bytes($0)) by now" } ?? "")
     }
+    if let note = page.undatedNote { Terminal.line(note) }
     if let usual = page.usualDayBytes { row("Usual full day", Readable.bytes(usual)) }
     else if page.level == .learning, page.last24HoursBytes != nil {
         Terminal.line("A comparison appears after five days of use.")
@@ -73,6 +74,7 @@ func overviewPage(_ insights: Insights, utc: Bool) {
         print()
         Terminal.heading("Who wrote most, last 24 hours")
         writers(page.apps, swap: page.swapBytes, total: page.last24HoursBytes, limit: 6)
+        if page.includesOtherDisks { Terminal.line(Overview.otherDisksNote) }
     }
     if page.events.isEmpty {
         if page.last24HoursBytes != nil { print(); Terminal.line("No busy periods in the last 7 days.") }
@@ -85,7 +87,6 @@ func overviewPage(_ insights: Insights, utc: Bool) {
     print()
     for line in monitorLines(page.monitor, insights) { Terminal.line(line) }
     if utc { Terminal.line("Times are in UTC.") }
-    _ = readable
     print()
     Terminal.line(page.events.isEmpty ? "Next  writewake history --days 14  or  writewake apps"
         : "Next  writewake investigate \(page.events[0].id)  or  writewake apps")
@@ -228,6 +229,9 @@ func daysPage(_ insights: Insights, since: Date?) {
     for day in days.reversed() {
         row(insights.readable.day(day.day, now: insights.now), Readable.bytes(day.writtenBytes), bar: bar(day.writtenBytes, of: largest),
             "\(Readable.duration(day.awakeSeconds)) awake" + (day.complete ? "" : ", some time not monitored"))
+    }
+    if let loose = insights.undated(from: since ?? .distantPast), loose.bytes >= 100_000_000 {
+        Terminal.line("Another \(Readable.bytes(loose.bytes)) was written overnight or across days while monitoring was off or the Mac restarted, so no day can claim it.")
     }
     let usual = insights.overview().usualDayBytes
     if let usual { Terminal.line("A usual day is \(Readable.bytes(usual)).") }

@@ -137,6 +137,9 @@ private struct GlancePage: View {
                 Text(overview.verdict).fontWeight(.medium)
             }
             Text(comparison).foregroundStyle(.secondary)
+            if let note = overview.undatedNote {
+                Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 2)
+            }
         }
         .accessibilityElement(children: .combine)
     }
@@ -157,6 +160,9 @@ private struct GlancePage: View {
                 } else {
                     WriterRow(name: row.name, bytes: row.bytes, largest: largest, icon: row.icon)
                 }
+            }
+            if overview.includesOtherDisks {
+                Text(Overview.otherDisksNote).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }

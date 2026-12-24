@@ -543,10 +543,11 @@ public final class History {
     }
 
     public func samples(since: Date) throws -> [StorageSample] {
-        // One earlier row anchors the first interval.
+        // One earlier row per drive anchors its first interval. A row saved under a wrong date hides nothing else.
         try Self.statement(db, """
-            SELECT payload FROM measurements WHERE source='live' AND id >= coalesce(
-              (SELECT max(id) FROM measurements WHERE source='live' AND timestamp<?1),0) ORDER BY id
+            SELECT payload FROM measurements WHERE source='live' AND (timestamp>=?1 OR id IN
+              (SELECT id FROM (SELECT id,max(timestamp) FROM measurements WHERE source='live' AND timestamp<?1
+                GROUP BY machine,device))) ORDER BY id
             """) { query in
             guard sqlite3_bind_double(query, 1, since.timeIntervalSince1970) == SQLITE_OK else { throw Self.error(db) }
             return try Self.decodeRows(query, as: StorageSample.self)

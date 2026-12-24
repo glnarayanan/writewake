@@ -4,7 +4,7 @@ import Testing
 
 /// Builds a small history the way the watcher does: an SSD counter every five minutes and
 /// thirty-second driver points with sources.
-private final class Lab {
+final class Lab {
     static let zone = TimeZone(identifier: "UTC")!
     /// Midnight at the start of a Thursday.
     static let midnight = Date(timeIntervalSince1970: 1_800_057_600)
@@ -21,21 +21,23 @@ private final class Lab {
         midnight.addingTimeInterval(Double(day * 86400 + hour * 3600 + minute * 60))
     }
 
-    func sample(_ time: Date, boot: String = "boot", counters: [String: String] = [:], passed: Bool = true) -> StorageSample {
-        let ticks = time.timeIntervalSince(Self.at(-40, 0))
+    func sample(_ time: Date, boot: String = "boot", counters: [String: String] = [:], passed: Bool = true, ticksAt: Date? = nil,
+                expected: Double = 300) -> StorageSample {
+        let ticks = (ticksAt ?? time).timeIntervalSince(Self.at(-40, 0))
         let system = SystemMetrics(pageSize: 16_384, vm: ["swapouts": swapouts], os: "fixture", architecture: "arm64")
         var values = ["data_units_written": String(units), "percentage_used": "2"]
         values.merge(counters) { $1 }
         return StorageSample(machine: history.machine, device: "ssd", time: time, source: "live", boot: boot,
                              continuous: UInt64(ticks * 1e9), awake: UInt64((ticks - awakeOffset) * 1e9),
                              smart: SMART(counters: values, passed: passed, exitStatus: 0, warnings: [], model: "Fixture SSD"),
-                             system: system, expectedInterval: 300)
+                             system: system, expectedInterval: expected)
     }
 
     /// Five minutes of activity. `sleep` puts the Mac to sleep first.
     func stretch(from start: Date, bytes: UInt64, swap: UInt64 = 0, sleep: Double = 0,
-                 sources: [ActivitySource] = [], timeline: Bool = true) throws {
+                 sources: [ActivitySource] = [], timeline: Bool = true, missed: UInt64 = 0) throws {
         let end = start.addingTimeInterval(300)
+        units += Int(missed / 512_000)
         if sleep > 0 { try history.append([sample(start.addingTimeInterval(-sleep))]); awakeOffset += sleep }
         else { try history.append([sample(start)]) }
         units += Int(bytes / 512_000)
@@ -52,6 +54,12 @@ private final class Lab {
                                attributedWriteBytes: sources.reduce(0) { $0 + $1.writtenBytes } / 10)
         }
         try history.append([sample(end)], nativeWindow: NativeWindow(frames, cadence: 30))
+    }
+
+    /// An hour merged into one reading, as pruning does.
+    func hour(endingAt end: Date, bytes: UInt64) throws {
+        units += Int(bytes / 512_000)
+        try history.append([sample(end, expected: 3600)])
     }
 
     func quietDays(_ days: ClosedRange<Int>, bytes: UInt64 = 1_000_000_000) throws {

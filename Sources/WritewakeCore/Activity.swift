@@ -9,11 +9,15 @@ struct Slice {
     var bytes: UInt64
     var swap: UInt64?
     let slept: Bool
+    /// The next reading came later than planned. Hourly summaries of old readings are not gaps.
+    var gap = true
 
     /// Longer than two missed polls while awake, or across a restart: timing inside is unknown.
-    var unmonitored: Bool { awake.map { $0 > 900 } ?? true }
+    var unmonitored: Bool { awake.map { gap && $0 > 900 } ?? true }
+    /// True when all of the writes certainly happened after `date`.
+    func dated(from date: Date) -> Bool { anchor >= date && (!unmonitored || start >= date) }
     /// Writes in a stretch that includes sleep happened while awake, normally after the wake.
-    var activeStart: Date { slept ? max(start, end.addingTimeInterval(-(awake ?? 0))) : start }
+    var activeStart: Date { slept && !unmonitored ? max(start, end.addingTimeInterval(-(awake ?? 0))) : start }
     var anchor: Date {
         let from = slept || awake == nil ? max(start, end.addingTimeInterval(-min(awake ?? 0, 600))) : start
         return from.addingTimeInterval(end.timeIntervalSince(from) / 2)
@@ -73,7 +77,8 @@ enum ActivityBuilder {
                       let bytes = interval.writeBytes.flatMap(UInt64.init) else { continue }
                 let slice = Slice(start: interval.start, end: interval.end, awake: interval.awakeSeconds, bytes: bytes,
                                   swap: interval.swapOutPages.map { $0 * (row.system?.pageSize ?? 16_384) },
-                                  slept: interval.flags.contains("sleep gap"))
+                                  slept: interval.flags.contains("sleep gap"),
+                                  gap: interval.flags.contains("sampling gap or unknown elapsed time"))
                 if index == 0 { result.append(slice) }
                 else if let match = result.firstIndex(where: { $0.start <= slice.anchor && slice.anchor <= $0.end }) {
                     result[match].bytes += bytes
@@ -91,6 +96,7 @@ enum ActivityBuilder {
             for index in activity.ends.indices {
                 let end = window.start.addingTimeInterval(activity.ends[index])
                 let start = index == 0 ? window.start : window.start.addingTimeInterval(activity.ends[index - 1])
+                guard end > start else { close(); continue }
                 let middle = start.addingTimeInterval(end.timeIntervalSince(start) / 2)
                 while cursor < result.count, result[cursor].end < middle { cursor += 1 }
                 guard cursor == result.count || result[cursor].start > middle, let kilobytes = activity.ssd[index] else {
@@ -115,6 +121,12 @@ enum ActivityBuilder {
     static func days(_ slices: [Slice], calendar: Calendar) -> [DayUsage] {
         var days: [Date: DayUsage] = [:]
         for slice in slices {
+            let first = calendar.startOfDay(for: slice.start), last = calendar.startOfDay(for: slice.end)
+            // Nobody knows which of these days the writes belong to.
+            if slice.unmonitored, first != last {
+                for day in [first, last] { days[day, default: DayUsage(day: day)].complete = false }
+                continue
+            }
             let day = calendar.startOfDay(for: slice.anchor)
             var usage = days[day] ?? DayUsage(day: day)
             usage.writtenBytes += slice.bytes
@@ -123,7 +135,7 @@ enum ActivityBuilder {
             if slice.unmonitored { usage.complete = false }
             days[day] = usage
         }
-        return days.values.sorted { $0.day < $1.day }
+        return days.values.filter { $0.awakeSeconds > 0 || $0.writtenBytes > 0 }.sorted { $0.day < $1.day }
     }
 
     /// Runs of busy slices, joined across short pauses.

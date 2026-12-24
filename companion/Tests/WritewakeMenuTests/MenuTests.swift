@@ -30,7 +30,8 @@ private func page(events: [ActivityEvent], state: MonitorStatus.State = .running
     let condition = SSDHealth(level: health, headline: "", reasons: health == .good ? [] : ["The SSD reports a warning."], model: nil,
                               checked: now, lifetimeWrittenBytes: nil, percentageUsed: nil, temperature: nil, averageDailyBytes: nil, yearsToRepeatLifetime: nil)
     let overview = Overview(asOf: now, monitor: monitor, health: condition, last24HoursBytes: nil, todayBytes: nil, usualByNowBytes: nil,
-                            usualDayBytes: nil, level: .typical, verdict: "", days: [], apps: [], explainedShare: nil, swapBytes: 0, events: events)
+                            usualDayBytes: nil, level: .typical, verdict: "", days: [], apps: [], explainedShare: nil, includesOtherDisks: false,
+                            undatedBytes: nil, undatedSince: nil, swapBytes: 0, events: events)
     return Page(overview: overview, days: [], events: events, apps: [], since: nil)
 }
 
