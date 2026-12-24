@@ -15,8 +15,10 @@ func draw(_ pixels: Int) throws -> Data {
     context.scaleBy(x: Double(pixels) / 1024, y: -Double(pixels) / 1024)
     context.addPath(CGPath(roundedRect: CGRect(x: 100, y: 100, width: 824, height: 824), cornerWidth: 186, cornerHeight: 186, transform: nil))
     context.clip()
-    let colors = [CGColor(srgbRed: 0.17, green: 0.19, blue: 0.22, alpha: 1), CGColor(srgbRed: 0.07, green: 0.08, blue: 0.10, alpha: 1)]
-    context.drawLinearGradient(CGGradient(colorsSpace: nil, colors: colors as CFArray, locations: [0, 1])!,
+    // The sea of writewake.com: deep at the top, teal towards the shore.
+    let colors = [CGColor(srgbRed: 0, green: 0.09, blue: 0.12, alpha: 1), CGColor(srgbRed: 0, green: 0.24, blue: 0.29, alpha: 1),
+                  CGColor(srgbRed: 0, green: 0.43, blue: 0.49, alpha: 1)]
+    context.drawLinearGradient(CGGradient(colorsSpace: nil, colors: colors as CFArray, locations: [0, 0.6, 1])!,
                                start: CGPoint(x: 512, y: 100), end: CGPoint(x: 512, y: 924), options: [])
     context.translateBy(x: 512, y: 512)
     context.scaleBy(x: 3.3, y: 3.3)

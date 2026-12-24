@@ -113,3 +113,12 @@ private func page(events: [ActivityEvent], state: MonitorStatus.State = .running
     FileManager.default.createFile(atPath: prefix.path + "/opt/writewake/bin/writewake", contents: nil, attributes: [.posixPermissions: 0o700])
     #expect(ServiceControl.detect(prefixes: [prefix.path]).brew == prefix.path + "/bin/brew")
 }
+
+/// The key words lean only when the sentence has them, and the words themselves never change.
+@Test func headlinesKeepTheirWords() {
+    let styled = Headline.styled("Much higher than usual today", emphasis: "Much higher", size: 20)
+    #expect(String(styled.characters) == "Much higher than usual today")
+    #expect(styled.runs.count == 2)
+    #expect(Headline.styled("Learning what is normal", emphasis: "higher", size: 20).runs.count == 1)
+    #expect(Headline.styled("No writes yet", emphasis: nil, size: 20).runs.count == 1)
+}

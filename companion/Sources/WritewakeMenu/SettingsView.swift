@@ -53,10 +53,10 @@ struct SettingsView: View {
                 }
                 .disabled(working != nil)
                 if control.brew == nil {
-                    Text("Homebrew did not install writewake on this Mac, so the watcher is yours to run.").foregroundStyle(.secondary)
+                    Text("Homebrew did not install writewake on this Mac, so the watcher is yours to run.").foregroundStyle(Style.muted)
                     CommandRow(command: "writewake watch")
                 } else {
-                    Text("The watcher is a separate Homebrew service. It keeps recording when this app is closed.").foregroundStyle(.secondary)
+                    Text("The watcher is a separate Homebrew service. It keeps recording when this app is closed.").foregroundStyle(Style.muted)
                 }
                 LabeledContent("History") {
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([store.directory]) }
@@ -65,6 +65,9 @@ struct SettingsView: View {
             if let problem { Text(problem).foregroundStyle(Style.warning) }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background { Style.ground.ignoresSafeArea() }
+        .tint(Style.accent)
         .frame(width: 460)
         .fixedSize(horizontal: false, vertical: true)
         .confirmationDialog("Stop monitoring?", isPresented: $confirmStop) {

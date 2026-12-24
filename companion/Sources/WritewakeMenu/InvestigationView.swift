@@ -35,29 +35,22 @@ struct InvestigationPage: View {
     private let readable = Readable(locale: .current)
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                header
+        SeaPage { header } content: {
                 if result.timeline.filter({ $0.writtenBytes > 0 }).count > 1 { TimelineChart(result: result) }
                 if !result.contributors.isEmpty || (result.swapBytes ?? 0) > 0 { who }
                 if !result.findings.isEmpty { evidence }
                 steps
                 completeness
                 if !result.similar.isEmpty { similar }
-            }
-            .padding(28)
-            .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: .infinity)
         }
         .textSelection(.enabled)
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(readable.range(result.start, result.end)).foregroundStyle(.secondary)
-            Text(result.headline).font(.title2.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
-            Text(result.summary).font(.title3).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(readable.range(result.start, result.end)).foregroundStyle(Style.muted)
+            Headline(text: result.headline, emphasis: result.writtenBytes.map(Readable.bytes))
+            Text(result.summary).font(.title3).foregroundStyle(Style.muted).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -88,8 +81,7 @@ struct InvestigationPage: View {
     }
 
     private var who: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Who").font(.headline).accessibilityAddTraits(.isHeader)
+        LabeledSection(title: "Who") {
             let rows = entries, largest = rows.map(\.bytes).max() ?? 0
             ForEach(rows) { row in
                 WriterRow(name: row.name, bytes: row.bytes, largest: largest, detail: row.detail, tint: row.tint, icon: row.icon)
@@ -99,12 +91,11 @@ struct InvestigationPage: View {
     }
 
     private var evidence: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("What the evidence shows").font(.headline).accessibilityAddTraits(.isHeader)
+        LabeledSection(title: "Evidence") {
             // The list above already says who and how much is unmatched.
             ForEach(result.findings.filter { $0.topic != .gap && $0.topic != .contributors }) { finding in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Image(systemName: symbol(finding.topic)).foregroundStyle(.secondary).frame(width: 18).accessibilityHidden(true)
+                    Image(systemName: symbol(finding.topic)).foregroundStyle(Style.muted).frame(width: 18).accessibilityHidden(true)
                     Text(finding.text + (finding.basis == "inferred" ? " Likely, not proven." : "")).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -128,24 +119,25 @@ struct InvestigationPage: View {
     }
 
     private var steps: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("What to do").font(.headline).accessibilityAddTraits(.isHeader)
-            ForEach(result.nextSteps, id: \.self) { step in
-                Text(step).fixedSize(horizontal: false, vertical: true)
+        LabeledSection(title: "What to do") {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(result.nextSteps, id: \.self) { step in
+                    Text(step).fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .foregroundStyle(.white)
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Style.teal)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Style.faint, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var completeness: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("How complete this is").font(.headline).accessibilityAddTraits(.isHeader)
+        LabeledSection(title: "Completeness") {
             if let explained = result.explainedBytes, let total = result.writtenBytes, total > 0 {
                 let share = Double(explained) / Double(total)
                 HStack(spacing: 10) {
-                    ProgressView(value: share).frame(width: 120).tint(.primary).accessibilityHidden(true)
+                    ProgressView(value: share).frame(width: 120).accessibilityHidden(true)
                     Text("\(Readable.percent(share)) of the writes are matched to apps, services or swapping")
                 }
             }
@@ -155,13 +147,12 @@ struct InvestigationPage: View {
                 }
                 ForEach(result.coverage.notes, id: \.self) { Text($0).fixedSize(horizontal: false, vertical: true) }
             }
-            .font(.callout).foregroundStyle(.secondary)
+            .font(.callout).foregroundStyle(Style.muted)
         }
     }
 
     private var similar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(result.eventID == nil ? "Busy periods inside" : "Earlier periods like it").font(.headline).accessibilityAddTraits(.isHeader)
+        LabeledSection(title: result.eventID == nil ? "Busy periods inside" : "Earlier periods like it") {
             ForEach(result.similar.prefix(5)) { event in
                 EventButton(event: event) { navigator.place = .period(.event(event.id)) }.padding(.horizontal, 8)
             }
@@ -221,7 +212,7 @@ struct TimelineChart: View {
         var tick = origin.addingTimeInterval((start.timeIntervalSince(origin) / step).rounded(.up) * step), found: [Date] = []
         while tick <= end { found.append(tick); tick += step }
         // A label centred on either edge would be cut off.
-        return found.filter { $0.timeIntervalSince(start) > span * 0.04 && end.timeIntervalSince($0) > span * 0.04 }
+        return found.filter { $0.timeIntervalSince(start) > span * 0.06 && end.timeIntervalSince($0) > span * 0.06 }
     }
 
     private var names: [String] {
@@ -259,12 +250,8 @@ struct TimelineChart: View {
 
     var body: some View {
         let palette = Palette(result), gaps = gaps
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("When").font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Text(caption).font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
-            }
+        LabeledSection(title: "When") {
+            Text(caption).font(.callout).foregroundStyle(Style.muted).monospacedDigit().lineLimit(1)
             Chart {
                 ForEach(gaps) { gap in
                     RectangleMark(xStart: .value("From", gap.start), xEnd: .value("To", gap.end))
@@ -305,6 +292,7 @@ struct TimelineChart: View {
                 }
             }
             .frame(height: 170)
+            .padding(.top, 8)
             HStack(spacing: 14) {
                 ForEach(names, id: \.self) { name in
                     HStack(spacing: 5) {
@@ -313,9 +301,9 @@ struct TimelineChart: View {
                     }
                 }
             }
-            .font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+            .font(.caption).foregroundStyle(Style.muted).accessibilityHidden(true)
             if !gaps.isEmpty {
-                Text("Shaded: asleep or recorded without detail. Any writes then still count in the total.").font(.caption).foregroundStyle(.secondary)
+                Text("Shaded: asleep or recorded without detail. Any writes then still count in the total.").font(.caption).foregroundStyle(Style.muted)
             }
         }
     }

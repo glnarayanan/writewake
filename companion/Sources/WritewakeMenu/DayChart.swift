@@ -29,7 +29,7 @@ struct DayBytes: Sendable, Identifiable {
 struct DayChart: View {
     let days: [DayBytes]
     var usual: UInt64?
-    var tint: Color = Style.ink
+    var tint: Color = Style.first
     var height: CGFloat = 84
     var title: String?
     let open: (Date) -> Void
@@ -85,6 +85,7 @@ struct DayChart: View {
                 }
             }
             .frame(height: height)
+            .padding(.top, height >= 100 ? 8 : 0)
         }
     }
 
