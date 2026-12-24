@@ -150,10 +150,8 @@ public struct WindowActivity: Codable {
     /// Everything macOS attributed to a source, on any disk. Nil when unavailable.
     public let attributedBytes: UInt64?
     public let sources: [Source]
-    /// Driver write counters at the end of the window, keyed by device, for live totals.
-    public let counters: [String: UInt64]?
 
-    public init?(_ frames: [NativeFrame], start: Date, counters: [String: UInt64]? = nil) {
+    public init?(_ frames: [NativeFrame], start: Date) {
         guard frames.contains(where: { $0.awakeSeconds != nil }) else { return nil }
         ends = frames.map { ($0.time.timeIntervalSince(start) * 10).rounded() / 10 }
         awake = frames.map { (($0.awakeSeconds ?? 0) * 10).rounded() / 10 }
@@ -174,6 +172,5 @@ public struct WindowActivity: Codable {
                        (frame.sources?.first { $0.key == total.key }?.writtenBytes ?? 0) / 1000
                    })
         }
-        self.counters = counters
     }
 }

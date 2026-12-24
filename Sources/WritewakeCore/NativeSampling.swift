@@ -488,7 +488,7 @@ public struct NativeWindow: Codable {
         self.init(frames, cadence: 30)
     }
 
-    public init?(_ frames: [NativeFrame], cadence: Int, counters: [String: UInt64]? = nil) {
+    public init?(_ frames: [NativeFrame], cadence: Int) {
         guard let first = frames.first, let last = frames.last else { return nil }
         struct Identity: Hashable { let pid: Int32; let start: UInt64 }
         struct Totals { var reads: UInt128; var writes: UInt128; var latest: ProcessContribution }
@@ -523,6 +523,6 @@ public struct NativeWindow: Codable {
                         observedReadBytes: String($0.reads), observedWriteBytes: String($0.writes),
                         bundleIdentifier: $0.latest.bundleIdentifier, ownership: $0.latest.ownership)
         }
-        activity = WindowActivity(frames, start: start, counters: counters)
+        activity = WindowActivity(frames, start: start)
     }
 }

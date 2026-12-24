@@ -32,7 +32,7 @@ private func frame(_ start: Date, _ seconds: Double = 30, awake: Double? = nil, 
     let kernel = ActivitySource(name: "macOS kernel", kind: .kernel, writtenBytes: 400_000)
     let frames = [frame(start, written: 2_000_999, swapPages: 2, sources: [editor, kernel]),
                   frame(start.addingTimeInterval(30), written: 600_000, sources: [kernel])]
-    let window = try #require(NativeWindow(frames, cadence: 30, counters: ["ssd": 9]))
+    let window = try #require(NativeWindow(frames, cadence: 30))
     let activity = try #require(window.activity)
     #expect(activity.ssdBytes == 2_600_999)
     #expect(activity.ssd == [2000, 600])
@@ -41,7 +41,6 @@ private func frame(_ start: Date, _ seconds: Double = 30, awake: Double? = nil, 
     #expect(activity.attributedBytes == 2_300_500)
     #expect(activity.sources.map(\.name) == ["Editor", "macOS kernel"])
     #expect(activity.sources.map(\.series) == [[1500, 0], [400, 400]])
-    #expect(activity.counters == ["ssd": 9])
     // Histories written before activity existed still decode.
     var object = try #require(try JSONSerialization.jsonObject(with: JSON.encoder().encode(window)) as? [String: Any])
     object.removeValue(forKey: "activity")

@@ -197,7 +197,6 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
     var lastMeasurements: [String: StorageSample] = [:]
     var awaitingFollowup: [UUID] = []
     var followups: [(ids: [UUID], frame: NativeFrame)] = []
-    var counters: [String: UInt64] = [:]
     var lastPersistence = clock.now
     var iterations = 0
     var peakMilliseconds = 0.0
@@ -211,7 +210,7 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
     var replaced = false
     func log(_ error: Error) { FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)) }
     func commit(_ samples: [StorageSample]) throws {
-        var window = NativeWindow(pending, cadence: cadence, counters: counters)
+        var window = NativeWindow(pending, cadence: cadence)
         window?.collectorSession = session
         try history.append(samples, nativeWindow: window, followups: followups)
         pending.removeAll(keepingCapacity: true)
@@ -258,7 +257,6 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
         lastMeasurements = lastMeasurements.filter { activeDevices.contains($0.key) }
         let system = NativeCollectors.system()
         let frame = try sampler.sample(devices: devices, system: system, discoveryIssue: discoveryIssue)
-        counters = selected.reduce(into: [:]) { if let id = $1.id { $0[id] = $1.block?.bytesWritten } }
         if !awaitingFollowup.isEmpty {
             followups.append((awaitingFollowup, frame))
             awaitingFollowup.removeAll(keepingCapacity: true)
