@@ -21,6 +21,8 @@ public struct ProcessCoverage: Codable {
     public var noLongerListed: Int? = nil
     public var becameUnavailable: Int? = nil
     public var readableByOwnership: [String: Int]? = nil
+    /// Processes that started inside the interval, counted from their first byte.
+    public var startedInside: Int? = nil
 }
 
 public struct ProcessContribution: Codable {
@@ -71,6 +73,17 @@ public struct NativeFrame: Codable {
     public var connectedDevices: [String]? = nil
     public var disconnectedDevices: [String]? = nil
     public var blockUnavailable: [String]? = nil
+    public var awakeSeconds: Double? = nil
+    /// Writers as macOS groups them, including system services and exited helpers.
+    public var sources: [ActivitySource]? = nil
+    public var attributedWriteBytes: UInt64? = nil
+
+    /// SMART polls land moments after the frame beside them, so compare midpoints, not edges.
+    public func mostlyInside(_ start: Date, _ end: Date) -> Bool {
+        guard let intervalStart, intervalStart < time else { return false }
+        let middle = intervalStart.addingTimeInterval(time.timeIntervalSince(intervalStart) / 2)
+        return middle >= start && middle <= end
+    }
 }
 
 public struct Anomaly: Codable {
@@ -200,6 +213,8 @@ public final class NativeSampler {
     private var lastTime: Date?
     private var lastContinuous: UInt64?
     private var lastAwake: UInt64?
+    private var lastTick: UInt64?
+    private let sources = SourceSampler()
     public var recent: [NativeFrame] { history.frames }
 
     public init(historySeconds: Int = 900) { history = FrameHistory(seconds: historySeconds) }
@@ -209,10 +224,13 @@ public final class NativeSampler {
         let now = Date()
         let continuous = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
         let awake = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        // Process start times use the same clock as mach_absolute_time.
+        let tick = mach_absolute_time()
         let count = pids.withUnsafeMutableBufferPointer { writewake_pids($0.baseAddress, Int32($0.count)) }
         let listed = Set(pids.prefix(max(0, min(Int(count), pids.count))).filter { $0 > 0 })
         var coverage = ProcessCoverage()
         coverage.truncated = Int(count) >= pids.count
+        coverage.startedInside = 0
         if ownershipBreakdown { coverage.readableByOwnership = [:] }
         var current: [Identity: writewake_usage] = [:]
         var currentMetadata: [Identity: Metadata] = [:]
@@ -238,13 +256,21 @@ public final class NativeSampler {
             let identity = Identity(pid: pid, start: usage.start)
             current[identity] = usage
             if let cached = metadata[identity] { currentMetadata[identity] = cached }
-            guard let old = previous[identity] else { coverage.withoutPriorSnapshot += 1; continue }
+            let old: writewake_usage
+            if let prior = previous[identity] { old = prior }
+            else {
+                coverage.withoutPriorSnapshot += 1
+                // A process that started after the last sample wrote everything inside this interval.
+                guard let lastTick, usage.start > lastTick else { continue }
+                coverage.startedInside? += 1
+                old = writewake_usage()
+            }
             guard let written = Self.delta(old.written_bytes, usage.written_bytes),
                   let read = Self.delta(old.read_bytes, usage.read_bytes) else {
                 coverage.counterResets += 1
                 continue
             }
-            coverage.comparable += 1
+            if previous[identity] != nil { coverage.comparable += 1 }
             guard written != 0 || read != 0 else { continue }
             rows.append(ProcessContribution(pid: pid, start: usage.start, name: nil, application: nil,
                                             readBytes: read, writtenBytes: written,
@@ -309,6 +335,8 @@ public final class NativeSampler {
         lastTime = now
         lastContinuous = continuous
         lastAwake = awake
+        lastTick = tick
+        let attribution = sources.sample(pids: listed)
         let frame = NativeFrame(time: now, intervalStart: intervalStart, coverage: coverage,
                                 observedProcessWriteBytes: String(rows.reduce(UInt128(0)) { $0 + UInt128($1.writtenBytes) }),
                                 processes: top, block: block, bootIdentity: bootIdentity, elapsedSeconds: elapsed,
@@ -318,7 +346,8 @@ public final class NativeSampler {
                                 connectedDevices: connected, disconnectedDevices: discoveryIssue == nil ? disconnected : nil,
                                 blockUnavailable: currentDevices.keys.filter { id in
                                     !block.contains(where: { $0.device == id && $0.bytesWritten != nil })
-                                }.sorted())
+                                }.sorted(), awakeSeconds: active,
+                                sources: attribution?.sources, attributedWriteBytes: attribution?.total)
         history.append(frame, at: continuous)
         return frame
     }
@@ -440,6 +469,7 @@ public struct NativeWindow: Codable {
     public let qualifiedBlockDevices: [String]?
     public let observedProcessWriteBytes: String
     public let contributors: [Contributor]
+    public let activity: WindowActivity?
 
     public struct Contributor: Codable {
         public let pid: Int32
@@ -456,7 +486,7 @@ public struct NativeWindow: Codable {
         self.init(frames, cadence: 30)
     }
 
-    public init?(_ frames: [NativeFrame], cadence: Int) {
+    public init?(_ frames: [NativeFrame], cadence: Int, counters: [String: UInt64]? = nil) {
         guard let first = frames.first, let last = frames.last else { return nil }
         struct Identity: Hashable { let pid: Int32; let start: UInt64 }
         struct Totals { var reads: UInt128; var writes: UInt128; var latest: ProcessContribution }
@@ -491,5 +521,6 @@ public struct NativeWindow: Codable {
                         observedReadBytes: String($0.reads), observedWriteBytes: String($0.writes),
                         bundleIdentifier: $0.latest.bundleIdentifier, ownership: $0.latest.ownership)
         }
+        activity = WindowActivity(frames, start: start, counters: counters)
     }
 }

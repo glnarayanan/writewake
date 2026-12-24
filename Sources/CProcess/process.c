@@ -1,4 +1,5 @@
 #include "CProcess.h"
+#include <dlfcn.h>
 #include <errno.h>
 #include <libproc.h>
 #include <sys/resource.h>
@@ -40,5 +41,33 @@ int writewake_process_parent(pid_t pid, pid_t *parent) {
     int count = proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof(info));
     if (count != sizeof(info)) return -1;
     *parent = (pid_t)info.pbsi_ppid;
+    return 0;
+}
+
+
+/* PROC_PIDCOALITIONINFO. Its result starts with one identifier per coalition type;
+   the first is the resource coalition. */
+enum { coalition_flavor = 20, usage_words = 64, written_word = 7 };
+
+int writewake_coalition_for_pid(pid_t pid, uint64_t *coalition) {
+    uint64_t info[5] = {0};
+    if (proc_pidinfo(pid, coalition_flavor, 0, info, sizeof(info)) != sizeof(info) || info[0] == 0) return -1;
+    *coalition = info[0];
+    return 0;
+}
+
+int writewake_coalition_written(uint64_t coalition, uint64_t *bytes) {
+    typedef int (*reader)(uint64_t, void *, size_t);
+    static reader read_usage;
+    static int looked_up;
+    if (!looked_up) {
+        read_usage = (reader)dlsym(RTLD_DEFAULT, "coalition_info_resource_usage");
+        looked_up = 1;
+    }
+    if (read_usage == NULL) return ENOTSUP;
+    /* The kernel copies at most its own structure size, so later additions do not matter. */
+    uint64_t usage[usage_words] = {0};
+    if (read_usage(coalition, usage, sizeof(usage)) != 0) return errno;
+    *bytes = usage[written_word];
     return 0;
 }

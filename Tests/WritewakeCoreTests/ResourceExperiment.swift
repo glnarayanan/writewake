@@ -47,7 +47,13 @@ private func fixtureFrame(_ i: Int) -> NativeFrame {
         elapsedSeconds: 30, bytesRead: 100000, bytesWritten: 600000, readOperations: 30, writeOperations: 100, sleepGap: false)
     return NativeFrame(time: time, intervalStart: block.start, coverage: coverage,
         observedProcessWriteBytes: String(rows.reduce(UInt64(0)) { $0 + $1.writtenBytes }),
-        processes: rows, block: [block], bootIdentity: "fixture", elapsedSeconds: 30, sleepGap: false)
+        processes: rows, block: [block], bootIdentity: "fixture", elapsedSeconds: 30, sleepGap: false,
+        swapOutPages: UInt64(i % 5), awakeSeconds: 30, sources: (1...16).map { j in
+            // Values vary per frame so the stored timeline does not compress unrealistically well.
+            ActivitySource(name: "Example Service \(j)", kind: j % 3 == 0 ? .system : .app,
+                           bundle: j % 3 == 0 ? nil : "org.example.service\(j)",
+                           writtenBytes: UInt64((i * 7919 + j * 104729) % 900_000))
+        }, attributedWriteBytes: 600000)
 }
 
 private func fixtureSMART(_ i: Int, at time: Date) -> StorageSample {
