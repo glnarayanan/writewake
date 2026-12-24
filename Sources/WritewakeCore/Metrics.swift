@@ -199,6 +199,7 @@ public struct Interval: Codable {
     public let writeBytesPerSecond: Double?
     public let averageWriteCommandBytes: Double?
     public let flags: [String]
+    static let minimumRateSeconds = 10.0
 
     public init?(_ previous: StorageSample, _ current: StorageSample, expectedSeconds: Double? = nil) {
         self.init(previous, current, expectedSeconds: expectedSeconds, missedWriteAttempt: false, resets: [])
@@ -228,6 +229,10 @@ public struct Interval: Codable {
         let expected = expectedSeconds ?? current.expectedInterval ?? 300
         if continuousSeconds.map({ $0 > expected * 1.5 }) ?? true {
             flags.append("sampling gap or unknown elapsed time")
+        }
+        // Two polls moments apart around a wake would turn a few megabytes into a huge rate.
+        if let continuousSeconds, continuousSeconds < Self.minimumRateSeconds {
+            flags.append("interval too short for a rate")
         }
         if let continuousSeconds, let active, continuousSeconds - active > 2 {
             flags.append("sleep gap")

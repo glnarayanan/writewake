@@ -217,10 +217,12 @@ public struct SmartctlProvider: SMARTProvider {
             if subprocess.isRunning { kill(subprocess.processIdentifier, SIGKILL) }
             subprocess.waitUntilExit()
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        // Count awake time only. The Mac often sleeps again seconds after a background wake,
+        // and a wall-clock deadline would report that nap as a timeout.
+        let deadline = SuspendingClock.now.advanced(by: .seconds(10))
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 8192)
-        while ContinuousClock.now < deadline {
+        while SuspendingClock.now < deadline {
             let size = Darwin.read(fd, &buffer, buffer.count)
             if size > 0 {
                 data.append(contentsOf: buffer.prefix(size))

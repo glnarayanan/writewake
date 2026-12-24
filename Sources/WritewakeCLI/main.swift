@@ -51,9 +51,9 @@ func measure(_ history: History, devices: [Device], provider: SmartctlProvider?,
     let groups = Dictionary(grouping: devices.filter(\.monitored), by: \.id)
     for (_, group) in groups.sorted(by: { ($0.key ?? "") < ($1.key ?? "") }) {
         guard group.count == 1, let device = group.first, let id = device.id else { continue }
-        let time = Date()
-        let continuous = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
-        let awake = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        var time = Date()
+        var continuous = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+        var awake = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         var smart: SMART?
         var issue: String?
         if let provider {
@@ -65,6 +65,12 @@ func measure(_ history: History, devices: [Device], provider: SmartctlProvider?,
             }
         } else {
             issue = "smartctl unavailable. Install smartmontools and add its bin directory to PATH."
+        }
+        // The Mac can sleep while smartctl runs. The counters then belong to the later moment.
+        let after = (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW), clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
+        if after.0 - continuous > after.1 - awake + 2_000_000_000 {
+            (continuous, awake) = after
+            time = Date()
         }
         measurements.append(StorageSample(machine: history.machine, device: id, time: time, source: "live",
                                         boot: boot, continuous: continuous, awake: awake, smart: smart,

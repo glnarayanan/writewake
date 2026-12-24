@@ -331,7 +331,8 @@ public final class History {
     deinit { sqlite3_close(db) }
 
     @discardableResult
-    public func append(_ measurements: [StorageSample], nativeWindow: NativeWindow? = nil) throws -> Int {
+    public func append(_ measurements: [StorageSample], nativeWindow: NativeWindow? = nil,
+                       followups: [(ids: [UUID], frame: NativeFrame)] = []) throws -> Int {
         let lease = try writeLease()
         defer { withExtendedLifetime(lease) {} }
         try Self.execute(db, "BEGIN IMMEDIATE;")
@@ -380,6 +381,7 @@ public final class History {
                     try Self.bindPayload(query, time: nativeWindow.end, bytes: evidence(nativeWindow))
                 }
             }
+            for followup in followups { try insertFollowups(followup.ids, frame: followup.frame) }
             try Self.execute(db, "COMMIT;")
             return inserted
         } catch {
@@ -488,19 +490,23 @@ public final class History {
     public func recordFollowups(_ ids: [UUID], frame: NativeFrame) throws {
         let lease = try writeLease()
         defer { withExtendedLifetime(lease) {} }
-        let payload = try evidence(frame)
         try Self.execute(db, "BEGIN IMMEDIATE;")
         do {
-            for id in ids {
-                try Self.statement(db, "INSERT OR IGNORE INTO anomaly_followups VALUES(?,?,?)") { query in
-                    try Self.bind(query, 1, id.uuidString)
-                    try Self.bindPayload(query, time: frame.time, bytes: payload, firstIndex: 2)
-                }
-            }
+            try insertFollowups(ids, frame: frame)
             try Self.execute(db, "COMMIT;")
         } catch {
             try? Self.execute(db, "ROLLBACK;")
             throw error
+        }
+    }
+
+    private func insertFollowups(_ ids: [UUID], frame: NativeFrame) throws {
+        let payload = try evidence(frame)
+        for id in ids {
+            try Self.statement(db, "INSERT OR IGNORE INTO anomaly_followups VALUES(?,?,?)") { query in
+                try Self.bind(query, 1, id.uuidString)
+                try Self.bindPayload(query, time: frame.time, bytes: payload, firstIndex: 2)
+            }
         }
     }
 
