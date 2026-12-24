@@ -347,7 +347,7 @@ extension Insights {
                     let days = Set(similar.map { readable.calendar.startOfDay(for: $0.start) }).count
                     add(.pattern, similar.count == 1
                         ? "Something at least half this size happened once in the \(span) days before: \(last)."
-                        : "Something at least half this size happened \(similar.count == 2 ? "twice" : "\(similar.count) times") on \(days) day\(days == 1 ? "" : "s") in the \(span) days before. The latest was \(last).")
+                        : "Something at least half this size happened \(similar.count == 2 ? "twice" : "\(similar.count) times")\(days == similar.count ? "" : " on \(days) day\(days == 1 ? "" : "s")") in the \(span) days before. The latest was \(last).")
                 }
                 if let habit = habit(event) { add(.pattern, habit, "inferred", .medium) }
             }
