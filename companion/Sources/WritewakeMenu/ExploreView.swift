@@ -119,7 +119,8 @@ private struct PeriodPicker: View {
                     choose(Calendar.current.date(byAdding: .day, value: -1, to: today) ?? today, today)
                 }
             }
-            Divider()
+            .buttonStyle(SeaButton())
+            Rectangle().fill(Style.line).frame(height: 1)
             let range = min(since ?? Date().addingTimeInterval(-86400), Date().addingTimeInterval(-60))...Date()
             Form {
                 DatePicker("From", selection: $from, in: range)
@@ -128,11 +129,13 @@ private struct PeriodPicker: View {
             HStack {
                 if from >= to { Text("The end must be later").font(.caption).foregroundStyle(Style.warning) }
                 Spacer()
-                Button("Show") { choose(from, to) }.keyboardShortcut(.defaultAction).disabled(from >= to)
+                Button("Show") { choose(from, to) }.keyboardShortcut(.defaultAction).buttonStyle(SeaButton()).disabled(from >= to)
             }
         }
         .padding(16)
         .frame(width: 320)
+        .seaColours()
+        .background { Style.ground.ignoresSafeArea() }
     }
 }
 
