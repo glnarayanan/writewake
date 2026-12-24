@@ -143,6 +143,7 @@ final class Navigator {
 
 enum Preference {
     static let menuValue = "menuValue"
+    static let opened = "opened"
     static let notify = "notify"
     static let lastEvent = "lastNotifiedEvent"
     static let lastProblem = "lastNotifiedProblem"

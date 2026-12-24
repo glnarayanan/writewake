@@ -14,13 +14,13 @@ The colours, light headings with leaning key words and `///` labels follow [writ
 
 ## Build
 
-On an Apple silicon Mac with macOS 15 or later and Swift 6:
+On an Apple silicon Mac with macOS 15 or later and Xcode (tested with 27.3). The Command Line Tools alone cannot build it, because they lack SwiftUI's macros:
 
 ```sh
 bash tools/build-companion.sh 0.2.1
 ```
 
-The script prints the path of `writewake.app`. Move it to Applications and open it. The build is signed for your Mac only. Sharing it needs a Developer ID and notarization.
+The script prints the path of `writewake.app`. Move it to Applications and open it. The window appears the first time, and the wave icon stays in the menu bar. When the menu bar is full, macOS hides icons. Open the app again from Applications to get the window. The build is signed for your Mac only. Sharing it needs a Developer ID and notarization.
 
 To remove it, turn off **Open at login** in Settings, quit the app and move it to the Trash.
 

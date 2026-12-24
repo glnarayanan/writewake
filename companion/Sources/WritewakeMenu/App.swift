@@ -68,6 +68,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
         updateItem()
         store.refresh()
+        // The first time, show that the app is here. A crowded menu bar can hide the icon.
+        if !WritewakeMenu.showsCopy, !UserDefaults.standard.bool(forKey: Preference.opened) {
+            UserDefaults.standard.set(true, forKey: Preference.opened)
+            showWindow()
+        }
         // The watcher saves every 15 minutes. A wide tolerance lets macOS fold this into other wakeups.
         let timer = Timer(timeInterval: 300, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.store.refresh() } }
         timer.tolerance = 90
@@ -76,6 +81,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         #if DEBUG
         Snapshots.runIfAsked(self)
         #endif
+    }
+
+    /// Opening the app again from Applications or Spotlight is the way in when the icon is hidden.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        // hasVisibleWindows is no help here: macOS counts the menu bar icon as one.
+        showWindow()
+        return true
     }
 
     func updateItem() {
