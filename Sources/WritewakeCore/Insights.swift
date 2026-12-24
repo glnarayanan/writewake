@@ -24,7 +24,7 @@ public struct AppUsage: Codable, Sendable, Identifiable {
     public let note: String?
     public let bundle: String?
     public let writtenBytes: UInt64
-    /// Median over the days this source wrote anything. Nil until there are three such days.
+    /// Median over the complete days this source wrote anything. Nil until there are three such days.
     public let typicalDayBytes: UInt64?
     public let daysSeen: Int
     public let firstSeen: Date
@@ -281,7 +281,11 @@ public final class Insights {
         var first: Date
         var last: Date
         var days: [Date: UInt64] = [:]
-        var typical: UInt64? { days.count < 3 ? nil : ActivityBuilder.median(days.values.map { Double($0) }).map { UInt64($0) } }
+        /// Leaves out an unfinished day, which would pull the middle down or up.
+        func typical(excluding today: Date? = nil) -> UInt64? {
+            let known = days.filter { $0.key != today }.values
+            return known.count < 3 ? nil : ActivityBuilder.median(known.map { Double($0) }).map { UInt64($0) }
+        }
     }
 
     /// Each source's activity by day.
@@ -312,12 +316,12 @@ public final class Insights {
 
     public func apps(from: Date, to: Date? = nil) -> [AppUsage] {
         let end = to ?? now
-        let past = sourceHistory()
+        let past = sourceHistory(), today = readable.calendar.startOfDay(for: now)
         let swap = slices.filter { $0.anchor >= from && $0.anchor <= end }.reduce(0) { $0 + ($1.swap ?? 0) }
         return Self.separatingSwap(usage(from: from, to: end).rows, swap: swap).map { row in
             let entry = past[row.title]
             return AppUsage(name: row.title, kind: row.kind, category: row.category, note: row.note, bundle: row.bundle,
-                            writtenBytes: row.bytes, typicalDayBytes: entry?.typical, daysSeen: entry?.days.count ?? 0,
+                            writtenBytes: row.bytes, typicalDayBytes: entry?.typical(excluding: today), daysSeen: entry?.days.count ?? 0,
                             firstSeen: entry?.first ?? from, lastSeen: entry?.last ?? end)
         }
     }

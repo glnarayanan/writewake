@@ -94,8 +94,8 @@ func overviewPage(_ insights: Insights, utc: Bool) {
 }
 
 private func writers(_ apps: [AppUsage], swap: UInt64, total: UInt64?, limit: Int) {
-    var rows = apps.map { ($0.name, $0.writtenBytes, $0.typicalDayBytes.map { "usually \(Readable.bytes($0)) a day" } ?? "") }
-    if swap > 0 { rows.append(("Memory swapping", swap, "memory moved to the SSD")) }
+    var rows = apps.map { ($0.name, $0.writtenBytes, $0.typicalDayBytes.map { "usually \(Readable.bytes($0))/day" } ?? "") }
+    if swap > 0 { rows.append(("Memory swapping", swap, "memory moved to SSD")) }
     rows.sort { $0.1 > $1.1 }
     let largest = rows.first?.1 ?? 0
     for entry in rows.prefix(limit) { row(entry.0, Readable.bytes(entry.1), bar: bar(entry.1, of: largest), entry.2) }
@@ -151,11 +151,11 @@ func investigationPage(_ result: Investigation, _ insights: Insights) {
         print()
         Terminal.heading("Who")
         var rows = result.contributors.map { item in
-            (item.name, item.writtenBytes, [item.share.map(Readable.percent), item.typicalDayBytes.map { "usually \(Readable.bytes($0)) a day" },
+            (item.name, item.writtenBytes, [item.share.map(Readable.percent), item.typicalDayBytes.map { "usually \(Readable.bytes($0))/day" },
                                            item.firstSeenHere ? "not seen before" : nil].compactMap { $0 }.joined(separator: ", "))
         }
         if let swap = result.swapBytes, swap > 0 {
-            rows.append(("Memory swapping", swap, [result.swapShare.map(Readable.percent), "memory moved to the SSD"].compactMap { $0 }.joined(separator: ", ")))
+            rows.append(("Memory swapping", swap, [result.swapShare.map(Readable.percent), "memory moved to SSD"].compactMap { $0 }.joined(separator: ", ")))
         }
         rows.sort { $0.1 > $1.1 }
         let largest = max(rows.first?.1 ?? 0, result.unexplainedBytes ?? 0)

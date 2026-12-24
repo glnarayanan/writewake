@@ -199,6 +199,7 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
     var followups: [(ids: [UUID], frame: NativeFrame)] = []
     var lastPersistence = clock.now
     var iterations = 0
+    var polls = 0
     var peakMilliseconds = 0.0
     var peakCPUPercent = 0.0
     var pending: [NativeFrame] = []
@@ -301,7 +302,11 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
         for (process, rule) in detector.process(frame, cadence: cadence) {
             anomalies.append(anomaly(rule, process: process))
         }
+        var firstInterval = false
         if start >= nextSMART {
+            // Two polls make the first measured interval. Save it at once, so a new install shows numbers in minutes.
+            polls += 1
+            firstInterval = polls == 2
             var samples = measure(history, devices: devices, provider: provider, system: system,
                                   expectedInterval: Double(smartCadence))
             for index in samples.indices { samples[index].collectorSession = session }
@@ -328,7 +333,7 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
         // Save soon after an incident starts, so its evidence is readable while it still matters.
         let urgent = !anomalies.isEmpty && start >= lastPersistence.advanced(by: .seconds(PilotPolicy.urgentSeconds))
         // Commit after waking so status reflects post-wake samples without waiting a full batch.
-        if start >= nextPersistence || woke || urgent {
+        if start >= nextPersistence || woke || urgent || firstInterval {
             let samples = buffered
             let smartOkay = latestPollComplete ?? false
             buffered.removeAll(keepingCapacity: true)

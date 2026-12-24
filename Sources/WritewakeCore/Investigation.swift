@@ -30,9 +30,37 @@ public struct Investigation: Codable, Sendable {
         public let sources: [Named]
         /// The Mac was asleep for part of this stretch.
         public let slept: Bool
+
+        init(start: Date, end: Date, awakeSeconds: Double, writtenBytes: UInt64, swapBytes: UInt64, sources: [Named], slept: Bool) {
+            (self.start, self.end, self.awakeSeconds, self.writtenBytes) = (start, end, awakeSeconds, writtenBytes)
+            (self.swapBytes, self.sources, self.slept) = (swapBytes, sources, slept)
+        }
+
+        /// A stretch with nothing recorded.
+        public init(start: Date, end: Date) {
+            self.init(start: start, end: end, awakeSeconds: 0, writtenBytes: 0, swapBytes: 0, sources: [], slept: false)
+        }
     }
 
     public struct Named: Codable, Sendable { public let name: String; public let writtenBytes: UInt64 }
+
+    /// The timeline added up into equal blocks of the local day, for drawing long periods.
+    /// A stretch counts in the block that holds its middle, so totals stay exact.
+    public func blocks(of seconds: TimeInterval, calendar: Calendar = .current) -> [Point] {
+        let origin = calendar.startOfDay(for: start)
+        let grouped = Dictionary(grouping: timeline) { point in
+            Int(((point.start.timeIntervalSince(origin) + point.end.timeIntervalSince(origin)) / 2 / seconds).rounded(.down))
+        }
+        return grouped.sorted { $0.key < $1.key }.map { key, points in
+            var sources: [String: UInt64] = [:]
+            for source in points.flatMap(\.sources) { sources[source.name, default: 0] += source.writtenBytes }
+            let first = origin.addingTimeInterval(Double(key) * seconds)
+            return Point(start: first, end: first.addingTimeInterval(seconds), awakeSeconds: points.reduce(0) { $0 + $1.awakeSeconds },
+                         writtenBytes: points.reduce(0) { $0 + $1.writtenBytes }, swapBytes: points.reduce(0) { $0 + $1.swapBytes },
+                         sources: sources.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.map { Named(name: $0.key, writtenBytes: $0.value) },
+                         slept: points.contains(where: \.slept))
+        }
+    }
 
     public struct Finding: Codable, Sendable, Identifiable {
         public enum Topic: String, Codable, Sendable {
@@ -208,7 +236,7 @@ extension Insights {
                 name: row.title, kind: row.kind, category: row.category, note: row.note, bundle: row.bundle,
                 writtenBytes: row.bytes,
                 share: matched && measured > 0 ? min(1, Double(row.bytes) / Double(measured)) : nil,
-                typicalDayBytes: elsewhere[row.title]?.typical,
+                typicalDayBytes: elsewhere[row.title]?.typical(),
                 busyPeriods: leaders.count { $0.contains(row.title) },
                 // Older versions never saw system services, so only apps can be new.
                 firstSeenHere: row.kind == .app && past[row.title] == nil && historyDays >= 3)
@@ -253,9 +281,9 @@ extension Insights {
             if swapKnown, measured > 0 {
                 let part = Double(swap) / Double(whole)
                 if part >= 0.25 {
-                    add(.memory, "macOS moved \(Readable.bytes(swap)) of memory to the SSD (\(share(swap)) of the total). The Mac was short of memory, and that was a main cause.")
+                    add(.memory, "macOS moved \(Readable.bytes(swap)) of memory to the SSD (\(share(swap)) of the total). The Mac was short of memory, and this was one of the main sources.")
                 } else if part >= 0.05 {
-                    add(.memory, "macOS moved \(Readable.bytes(swap)) of memory to the SSD (\(share(swap)) of the total). Memory pressure played a small part.")
+                    add(.memory, "macOS moved \(Readable.bytes(swap)) of memory to the SSD (\(share(swap)) of the total). Memory pressure played a \(part >= 0.15 ? "noticeable" : "small") part.")
                 } else if swap == 0 {
                     add(.memory, "No memory was swapped to the SSD.")
                 } else {
@@ -301,7 +329,7 @@ extension Insights {
             add(.gap, "\(Readable.bytes(unexplained)) (\(share(unexplained))) cannot be matched to an app.", "measured", .high)
             notes.append(complete
                 ? "Some writes are not charged to any app or service, such as those to other disk images."
-                : "This period was recorded by a version that could not see system services or programs that had already quit. The unmatched part most likely belongs to them, but it cannot be recovered.")
+                : "This period was recorded by a version that could not see system services or programs that had already quit. The unmatched part may belong to them, but it cannot be recovered.")
         }
         if rows.isEmpty, hasData { notes.append("No app activity was saved for this period.") }
         if touching.contains(where: \.slept) {
@@ -407,14 +435,15 @@ extension Insights {
         guard hasData else { return "The watcher was off, or the Mac was asleep or shut down." }
         guard measured > 0 else { return "The SSD was idle." }
         let total = Double(measured)
-        var parts = rows.filter { $0.kind != .kernel }.prefix(3).filter { !matched || Double($0.writtenBytes) >= 0.05 * total }.map(\.name)
-        let paging = Double(swap) >= 0.25 * total
-        if paging { parts.insert("memory swapping", at: 0) }
-        var text = parts.isEmpty ? "No single app stood out." : "Mostly \(Readable.list(Array(parts.prefix(4))))."
+        // Swapping competes on size with the apps, so the sentence always names the real leader.
+        var known = rows.filter { $0.kind != .kernel }.map { (name: $0.name, bytes: $0.writtenBytes) }
+        if swap > 0 { known.append(("memory swapping", swap)) }
+        let parts = known.sorted { $0.bytes > $1.bytes }.prefix(3).filter { !matched || Double($0.bytes) >= 0.05 * total }.map(\.name)
+        var text = parts.isEmpty ? "No single app stood out." : "Mostly \(Readable.list(parts))."
         if parts.isEmpty, rows.isEmpty { text = "No app activity was saved for it." }
         else if let unexplained, Double(unexplained) >= 0.4 * total {
-            text = (parts.isEmpty ? "" : parts.count == 1 ? "\(parts[0]) was the largest known contributor. "
-                : "The largest known contributors were \(Readable.list(Array(parts.prefix(4)))). ")
+            text = (parts.isEmpty ? "" : parts.count == 1 ? "\(parts[0].prefix(1).uppercased() + parts[0].dropFirst()) was the largest known contributor. "
+                : "The largest known contributors were \(Readable.list(parts)). ")
                 + "\(Readable.percent(Double(unexplained) / total)) of the writes could not be matched to an app."
         }
         return text

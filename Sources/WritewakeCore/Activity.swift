@@ -34,6 +34,8 @@ public struct DayUsage: Codable, Sendable, Identifiable {
     public var awakeSeconds: Double = 0
     /// False when the watcher was off or the Mac restarted for part of the day.
     public var complete = true
+
+    public init(day: Date) { self.day = day }
 }
 
 /// A period of heavy writing. Overlapping rule hits belong to one event.

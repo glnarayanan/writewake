@@ -254,3 +254,20 @@ private final class Lab {
     #expect(SourceLabel.of("mds_stores", kind: .system).title == "Spotlight")
     #expect(SourceLabel.of("Safari", kind: .app).category == .browser)
 }
+
+@Test func summaryNamesTheRealLeaderAndBlocksKeepTotals() throws {
+    let lab = try Lab()
+    for index in 0..<3 {
+        try lab.stretch(from: Lab.at(0, 9, index * 5), bytes: 4_000_000_000, swap: 1_600_000_000,
+                        sources: [lab.browser(900_000_000)])
+    }
+    let insights = try lab.insights(now: Lab.at(0, 10))
+    let result = try insights.investigate(from: Lab.at(0, 8), to: Lab.at(0, 10))
+    // Swapping wrote more than the app, so it must be named first.
+    let swapping = try #require(result.summary.range(of: "emory swapping")), app = try #require(result.summary.range(of: "Safari"))
+    #expect(swapping.lowerBound < app.lowerBound)
+    let blocks = result.blocks(of: 900, calendar: insights.readable.calendar)
+    #expect(blocks.count == 1 && blocks[0].start == Lab.at(0, 9))
+    #expect(blocks.reduce(0) { $0 + $1.writtenBytes } == result.timeline.reduce(0) { $0 + $1.writtenBytes })
+    #expect(blocks.reduce(0) { $0 + $1.swapBytes } == result.timeline.reduce(0) { $0 + $1.swapBytes })
+}

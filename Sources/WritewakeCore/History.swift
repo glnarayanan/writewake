@@ -949,7 +949,7 @@ public final class History {
         let type = attributes.st_mode & S_IFMT
         guard type == (isDirectory ? S_IFDIR : S_IFREG), attributes.st_uid == geteuid(),
               attributes.st_mode & 0o077 == 0, isDirectory || attributes.st_nlink == 1 else {
-            throw WritewakeError("History requires a private user-owned directory and regular, private database files")
+            throw WritewakeError("The history folder must belong to you and be closed to other users. Use chmod 700 on the folder and chmod 600 on history.sqlite3")
         }
     }
 
