@@ -99,3 +99,20 @@ import Testing
     let result = try lab.insights(now: Lab.at(1, 9, 10)).investigate(from: Lab.at(1, 9), to: Lab.at(1, 9, 5))
     #expect(!result.findings.contains { $0.text.contains("short of memory") })
 }
+
+/// `--last` rarely starts where a reading does. Apps and the total must still cover the same minutes.
+@Test func periodStartingInsideAReadingComparesTheSameMinutes() throws {
+    let lab = try Lab()
+    let start = Lab.at(1, 9)
+    try lab.stretch(from: start, bytes: 600_000_000, sources: [lab.browser(600_000_000)])
+    let part = try lab.insights(now: Lab.at(1, 9, 8)).investigate(from: start.addingTimeInterval(90), to: Lab.at(1, 9, 8))
+    #expect(part.writtenBytes! < 430_000_000 && part.writtenBytes! > 410_000_000)
+    #expect(part.unexplainedBytes! < 5_000_000 && part.contributors[0].share! > 0.98)
+
+    // The next reading has no app detail, so the period falls back to whole readings.
+    try lab.stretch(from: Lab.at(1, 9, 5), bytes: 400_000_000, timeline: false)
+    let mixed = try lab.insights(now: Lab.at(1, 9, 12)).investigate(from: start.addingTimeInterval(90), to: Lab.at(1, 9, 12))
+    #expect(mixed.writtenBytes! > 990_000_000)
+    #expect(mixed.contributors[0].writtenBytes == 600_000_000)
+    #expect(mixed.unexplainedBytes! > 390_000_000 && mixed.unexplainedBytes! < 410_000_000)
+}
