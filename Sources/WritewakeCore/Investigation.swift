@@ -316,8 +316,11 @@ extension Insights {
                         add(.pattern, "Nothing of this size was recorded in the \(Int(historyDays.rounded())) days before it.")
                     }
                 } else {
+                    let last = readable.range(similar.last!.start, similar.last!.end, now: now), span = Int(historyDays.rounded())
                     let days = Set(similar.map { readable.calendar.startOfDay(for: $0.start) }).count
-                    add(.pattern, "Something at least half this size happened \(similar.count) other time\(similar.count == 1 ? "" : "s") on \(days) day\(days == 1 ? "" : "s") in the \(Int(historyDays.rounded())) days before. The latest was \(readable.range(similar.last!.start, similar.last!.end, now: now)).")
+                    add(.pattern, similar.count == 1
+                        ? "Something at least half this size happened once in the \(span) days before: \(last)."
+                        : "Something at least half this size happened \(similar.count) times on \(days) day\(days == 1 ? "" : "s") in the \(span) days before. The latest was \(last).")
                 }
                 if let habit = habit(event) { add(.pattern, habit, "inferred", .medium) }
             }

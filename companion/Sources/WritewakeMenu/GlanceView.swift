@@ -59,7 +59,7 @@ struct EmptyHistoryView: View {
             Text("No history yet").font(.title3.weight(.semibold))
             Text("The writewake watcher records SSD activity in the background. Start it once, and your first numbers appear in about five minutes.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            CommandRow(command: control.brew == nil ? "brew install glnarayanan/tap/writewake" : control.command(.start))
+            CommandRow(command: control.brew == nil ? "brew install glnarayanan/harbor/writewake" : control.command(.start))
         }
         .padding(Style.gutter)
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -153,7 +153,7 @@ private func discover(state: URL, doctor: Bool, json: Bool) throws {
     do { devices = try APFS.attaching(APFS.inventory(), to: registry) }
     catch { failures.append(error.localizedDescription + "; using registry topology") }
     let visible = context == nil ? devices.map { $0.withoutHistoryID() } : devices
-    if !json && context == nil {
+    if !json && context == nil && !doctor {
         Terminal.line("No history yet. Device IDs become available after writewake sample. Use --state DIRECTORY for an existing history.")
     }
     if !doctor {
@@ -192,7 +192,7 @@ private func discover(state: URL, doctor: Bool, json: Bool) throws {
         Terminal.heading("writewake doctor")
         let monitored = devices.filter(\.monitored)
         check(!monitored.isEmpty, "Internal SSD found: \(monitored.compactMap(\.model).joined(separator: ", "))", "No internal SSD was found")
-        check(result.smartctlFound, "smartctl is installed", "smartctl is missing, so SSD health and lifetime counters are unavailable. Run brew install smartmontools")
+        check(result.smartctlFound, "smartctl is installed", "smartctl is missing, so SSD health and lifetime counters are unavailable. Install smartmontools, for example with brew install smartmontools, and put smartctl on PATH")
         if result.smartctlFound {
             let ready = monitored.contains { smart[$0.bsdName]?.counters["data_units_written"] != nil }
             check(ready, "The SSD reports its counters", "The SSD did not report its write counter")
@@ -207,13 +207,13 @@ private func discover(state: URL, doctor: Bool, json: Bool) throws {
             if insights.monitor.state == .running {
                 Terminal.line("      Exit status 75 in launchctl or brew services means the watcher restarted itself after an upgrade. It is not a failure.")
             }
-        } else { check(false, "", "Monitoring has not started. Run writewake setup") }
+        } else { check(false, "", "Monitoring has not started. Start it with brew services start writewake, or see writewake setup") }
         for failure in failures { check(false, "", failure) }
         print()
         if let coverage = result.processCoverage {
             Terminal.line("macOS lets writewake read \(coverage.readable) of \(coverage.listed) processes directly. Totals for the rest come from macOS's own per-app accounting.")
         }
-        Terminal.line("\(result.os). \(result.diagnostics).")
+        Terminal.line("\(result.os). Optional tracing with writewake capture needs an administrator, and nothing else does.")
     }
 }
 

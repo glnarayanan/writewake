@@ -158,7 +158,7 @@ private struct DaysView: View {
     }
 
     private var summary: String {
-        guard let today = page.overview.todayBytes else { return "No SSD activity is recorded yet." }
+        guard let today = page.overview.todayBytes else { return "writewake compares readings taken five minutes apart." }
         return "\(Readable.bytes(today)) written today." + (page.overview.usualDayBytes.map { " A usual day is \(Readable.bytes($0))." } ?? "")
     }
 }
@@ -177,10 +177,7 @@ private struct HealthDetails: View {
                 if let daily = health.averageDailyBytes { GridRow { Text("Recent average").foregroundStyle(.secondary); Text("\(Readable.bytes(daily)) a day") } }
             }
             .monospacedDigit()
-            if health.level == .good, let years = health.yearsToRepeatLifetime, years >= 1 {
-                Text("At the recent average, it would take about \(Int(years.rounded())) year\(Int(years.rounded()) == 1 ? "" : "s") to write that much again.")
-                    .foregroundStyle(.secondary)
-            }
+            if let outlook = health.outlook { Text(outlook).foregroundStyle(.secondary) }
         }
     }
 }

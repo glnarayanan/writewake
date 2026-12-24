@@ -30,7 +30,7 @@ private func row(_ name: String, _ amount: String, bar: String? = nil, _ detail:
 private func bullets(_ items: [String]) { for item in items { Terminal.item(item) } }
 
 private func eventRow(_ event: ActivityEvent, _ insights: Insights) {
-    let detail = event.topSources.isEmpty ? "no app activity saved" : event.topSources.joined(separator: ", ")
+    let detail = event.topSources.isEmpty ? "no app activity saved" : event.topSources.prefix(2).joined(separator: ", ")
     row(insights.readable.range(event.start, event.end, now: insights.now), Readable.bytes(event.writtenBytes), "  " + event.id + "  " + detail)
 }
 
@@ -58,9 +58,7 @@ func overviewPage(_ insights: Insights, utc: Bool) {
     Terminal.text([(health.headline, health.level == .good ? .good : health.level == .attention ? .warning : .strong)])
     if !facts.isEmpty { Terminal.line(facts.joined(separator: ", ")) }
     for reason in health.reasons { Terminal.line(reason) }
-    if health.level == .good, let years = health.yearsToRepeatLifetime, let daily = health.averageDailyBytes, years >= 1 {
-        Terminal.line("At the recent \(Readable.bytes(daily)) a day, it would take about \(Int(years.rounded())) year\(Int(years.rounded()) == 1 ? "" : "s") to write that much again.")
-    }
+    if let outlook = health.outlook { Terminal.line(outlook) }
     print()
     Terminal.text([(page.verdict, [.high, .veryHigh].contains(page.level) ? .warning : .strong)])
     if let last = page.last24HoursBytes { row("Last 24 hours", Readable.bytes(last)) }

@@ -14,6 +14,14 @@ public struct SSDHealth: Codable, Sendable {
     public let averageDailyBytes: UInt64?
     /// Years to write the current lifetime total again at the recent average.
     public let yearsToRepeatLifetime: Double?
+
+    /// Puts the lifetime total in proportion. It never predicts a failure date.
+    public var outlook: String? {
+        guard level == .good, let years = yearsToRepeatLifetime, let daily = averageDailyBytes, years >= 1 else { return nil }
+        let whole = Int(years.rounded())
+        return "At the recent \(Readable.bytes(daily)) a day, doubling the lifetime total would take about \(whole) year\(whole == 1 ? "" : "s")."
+            + (years >= 2 && (percentageUsed ?? 100) <= 10 ? " Wear is not a concern." : "")
+    }
 }
 
 public struct AppUsage: Codable, Sendable, Identifiable {
@@ -398,7 +406,7 @@ public final class Insights {
         let explained = Double(apps.reduce(0) { $0 + $1.writtenBytes } + swap)
         let verdict: String
         switch level {
-        case _ where slices.isEmpty: verdict = "No writes are recorded yet"
+        case _ where slices.isEmpty: verdict = monitor.isHealthy ? "Your first numbers appear about five minutes after monitoring starts" : "No writes are recorded yet"
         case .learning: verdict = "Learning what is normal for this Mac"
         case .quiet: verdict = "Quieter than usual so far today"
         case .typical: verdict = "Within the usual range for this Mac"

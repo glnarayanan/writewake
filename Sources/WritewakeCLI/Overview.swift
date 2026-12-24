@@ -175,7 +175,17 @@ private struct RawOverview: Encodable {
 }
 
 func overview(_ state: URL, json: Bool, healthOnly: Bool = false, details: Bool = false) throws {
-    if !json, !healthOnly, !details, let history = try History.existing(in: state) {
+    if !json, !healthOnly, !details {
+        guard let history = try History.existing(in: state) else {
+            Terminal.heading("writewake")
+            print()
+            Terminal.line("There is no history yet. writewake learns by watching, so start the watcher once:")
+            Terminal.line("  brew services start writewake")
+            Terminal.line("Without Homebrew, run writewake watch and leave it open.")
+            print()
+            Terminal.line("The first numbers appear after about five minutes, and a comparison with your usual day after five days. Run writewake doctor to check this Mac.")
+            return
+        }
         let insights = try Insights(history, directory: state, readable: Terminal.readable)
         // Imported checkpoints alone have no activity to summarise.
         if insights.recordedSince != nil || insights.monitor.lastSaved != nil {
