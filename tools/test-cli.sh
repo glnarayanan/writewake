@@ -101,8 +101,8 @@ for page in 'overview --details' overview events apps 'investigate --last 1h' st
     COLUMNS=38 NO_COLOR=1 "$bin" $page --state "$state" > "$work/narrow"
     perl -CSD -ne 'die "bad width/style" if /\e/ || length > 39' "$work/narrow"
 done
-"$bin" investigate --last 1h --utc --state "$state" | grep -q '205 MB in 5 minutes'
-"$bin" apps 'example editor' --state "$state" | grep -q '2.50 MB'
+grep -q '205 MB in 5 minutes' <<< "$("$bin" investigate --last 1h --utc --state "$state")"
+grep -q '2.50 MB' <<< "$("$bin" apps 'example editor' --state "$state")"
 for bad in 'investigate nonsense' 'investigate latest' 'investigate --last 5x' 'investigate --to 10:00' 'apps nobody' 'events --days 0'; do
     # shellcheck disable=SC2086
     if "$bin" $bad --state "$state" > "$work/out" 2> "$work/error"; then exit 1; fi
