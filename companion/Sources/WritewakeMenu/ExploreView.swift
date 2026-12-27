@@ -211,9 +211,6 @@ struct AppView: View {
     let name: String
     @State private var result: Result<AppPage?, Error>?
 
-    struct LoadKey: Equatable { let name: String; let refreshed: Date? }
-    var loadKey: LoadKey { LoadKey(name: name, refreshed: store.refreshed) }
-
     var body: some View {
         Group {
             switch result {
@@ -223,15 +220,13 @@ struct AppView: View {
             case .failure(let error): FailedView(message: error.localizedDescription) { store.refresh(force: true) }
             }
         }
-        .task(id: loadKey) { await load(into: $result) }
-    }
-
-    func load(into target: Binding<Result<AppPage?, Error>?>) async {
-        do {
-            let answer = try await store.app(name)
-            if !Task.isCancelled { target.wrappedValue = .success(answer) }
-        } catch {
-            if !Task.isCancelled { target.wrappedValue = .failure(error) }
+        .task(id: store.refreshed) {
+            do {
+                let answer = try await store.app(name)
+                if !Task.isCancelled { result = .success(answer) }
+            } catch {
+                if !Task.isCancelled { result = .failure(error) }
+            }
         }
     }
 

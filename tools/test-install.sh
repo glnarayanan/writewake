@@ -48,8 +48,7 @@ BIN
     shasum -a 256 writewake-1.2.3-macos-arm64.zip > SHA256SUMS
 )
 if bash "$script" > "$dir/log" 2>&1; then fail "claimed installation over a directory"; fi
-[[ ! -e $dir/bin/writewake/.writewake.new ]] || fail "moved executable into a directory"
-rmdir "$dir/bin/writewake"
+rmdir "$dir/bin/writewake" || fail "moved executable into a directory"
 failures=0
 for phase in archive installed upgrade; do
     if [[ $phase == upgrade ]]; then

@@ -211,19 +211,10 @@ struct TimelineChart: View {
 
     /// Short periods show speed, which makes stretches of different length comparable.
     /// Long ones show totals per block, because half-minute bursts are too thin to see.
-    private var block: TimeInterval? {
-        let span = result.end.timeIntervalSince(result.start)
-        return span <= 3 * 3600 ? nil : [900, 1800, 3600, 10800, 21600, 86400].first { span / $0 <= 60 } ?? 86400
-    }
-
-    private func height(_ bytes: UInt64, _ point: Investigation.Point) -> Double {
-        block == nil ? Double(bytes) / 1e6 / max(1, point.end.timeIntervalSince(point.start)) : Double(bytes) / 1e9
-    }
-
-    private var points: [Investigation.Point] {
-        guard let block else { return result.timeline }
-        return result.blocks(of: block)
-    }
+    private let block: TimeInterval?
+    private let palette: Palette
+    private let points: [Investigation.Point]
+    private let segments: [Segment]
 
     /// Ticks on round clock times in the local time zone.
     static func ticks(from start: Date, to end: Date, calendar: Calendar = .current) -> [Date] {
@@ -237,7 +228,6 @@ struct TimelineChart: View {
     }
 
     var names: [String] {
-        let palette = Palette(result)
         let visible = Set(segments.map(\.name))
         let ordered = palette.labels + [Palette.swapping, Palette.other, Palette.total]
         return ordered.filter(visible.contains)
@@ -252,17 +242,25 @@ struct TimelineChart: View {
         return parts
     }
 
-    private var segments: [Segment] {
+    init(result: Investigation) {
+        self.result = result
+        let span = result.end.timeIntervalSince(result.start)
+        let block: TimeInterval? = span <= 3 * 3600 ? nil : [900, 1800, 3600, 10800, 21600, 86400].first { span / $0 <= 60 } ?? 86400
+        self.block = block
         let palette = Palette(result)
-        return points.flatMap { point -> [Segment] in
+        self.palette = palette
+        points = block.map { result.blocks(of: $0) } ?? result.timeline
+        segments = points.flatMap { point -> [Segment] in
             let parts = Self.parts(point, leaders: palette.leaders)
+            let divisor = block == nil ? 1e6 * max(1, point.end.timeIntervalSince(point.start)) : 1e9
+            let writerCount = point.exceedsSSD ? 0 : palette.leaders.count
             var base = 0.0
             return parts.enumerated().compactMap { index, part in
                 let (raw, bytes) = part
                 guard bytes > 0 else { return nil }
-                let name = !point.exceedsSSD && index < palette.leaders.count ? palette.writerLabel(raw) : raw
+                let name = index < writerCount ? palette.writerLabel(raw) : raw
                 let from = base
-                base += height(bytes, point)
+                base += Double(bytes) / divisor
                 return Segment(id: "\(point.start.timeIntervalSince1970)\(name)", point: point, name: name, bytes: bytes, from: from, to: base)
             }
         }
@@ -281,7 +279,7 @@ struct TimelineChart: View {
     }
 
     var body: some View {
-        let palette = Palette(result), gaps = gaps
+        let gaps = gaps
         LabeledSection(title: "When") {
             Text(caption).font(.callout).foregroundStyle(Style.muted).monospacedDigit().lineLimit(1)
             Chart {
