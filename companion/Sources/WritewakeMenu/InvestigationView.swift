@@ -62,10 +62,11 @@ struct InvestigationPage: View {
     private var entries: [Entry] {
         let palette = Palette(result)
         var rows = result.contributors.enumerated().filter { $0.offset < 3 || $0.element.writtenBytes >= (result.writtenBytes ?? 0) / 100 }.map { _, item in
-            Entry(name: item.name, bytes: item.writtenBytes,
+            let label = palette.writerLabel(item.name)
+            return Entry(name: label, bytes: item.writtenBytes,
                   detail: [item.share.map(Readable.percent), item.typicalDayBytes.map { "usually \(Readable.bytes($0)) a day" },
                            item.firstSeenHere ? "not seen before" : nil].compactMap { $0 }.joined(separator: ", "),
-                  note: item.note, icon: SourceIcon(bundle: item.bundle, category: item.category, kind: item.kind), tint: palette.color(item.name))
+                  note: item.note, icon: SourceIcon(bundle: item.bundle, category: item.category, kind: item.kind), tint: palette.color(label))
         }
         if let swap = result.swapBytes, swap > 0 {
             rows.append(Entry(name: Palette.swapping, bytes: swap, detail: result.swapShare.map(Readable.percent) ?? "",
@@ -73,8 +74,8 @@ struct InvestigationPage: View {
                               tint: Style.swap))
         }
         rows.sort { $0.bytes > $1.bytes }
-        if let missing = result.unexplainedBytes, let total = result.writtenBytes, Double(missing) >= 0.02 * Double(total) {
-            rows.append(Entry(name: "Not matched to an app", bytes: missing, detail: Readable.percent(Double(missing) / Double(total)), note: nil,
+        if let missing = result.unexplainedBytes, let total = result.writtenBytes, let share = Investigation.unmatchedShare(missing: missing, total: total) {
+            rows.append(Entry(name: "Not matched to an app", bytes: missing, detail: Readable.percent(share), note: nil,
                               icon: SourceIcon(bundle: nil, category: .other, kind: .system), tint: Style.rest))
         }
         return rows
@@ -164,15 +165,34 @@ struct InvestigationPage: View {
 /// get one, which keeps them distinct for colour-blind readers.
 struct Palette {
     static let swapping = "Memory swapping"
+    static let total = "SSD total"
     static let other = "Everything else"
     let leaders: [String]
+    private let writers: Set<String>
 
     init(_ result: Investigation) {
         leaders = result.contributors.filter { $0.kind != .kernel }.prefix(2).map(\.name)
+        writers = Set(result.contributors.map(\.name))
     }
 
+    // Synthetic categories and real writers must have distinct labels in the legend.
+    func writerLabel(_ name: String) -> String {
+        guard [Self.total, Self.swapping, Self.other, "Not matched to an app"].contains(name) else { return name }
+        var label = name + " (writer)"
+        while writers.contains(label) { label += " (writer)" }
+        return label
+    }
+
+    var labels: [String] { leaders.map(writerLabel) }
+
     func color(_ name: String) -> Color {
-        name == Self.swapping ? Style.swap : name == leaders.first ? Style.first : name == leaders.dropFirst().first ? Style.second : Style.rest
+        if name == Self.total { return Style.muted }
+        if name == Self.swapping { return Style.swap }
+        switch labels.firstIndex(of: name) {
+        case 0: return Style.first
+        case 1: return Style.second
+        default: return Style.rest
+        }
     }
 }
 
@@ -185,24 +205,16 @@ struct TimelineChart: View {
         let id: String
         let point: Investigation.Point
         let name: String
+        let bytes: UInt64
         let from: Double, to: Double
     }
 
     /// Short periods show speed, which makes stretches of different length comparable.
     /// Long ones show totals per block, because half-minute bursts are too thin to see.
-    private var block: TimeInterval? {
-        let span = result.end.timeIntervalSince(result.start)
-        return span <= 3 * 3600 ? nil : [900, 1800, 3600, 10800, 21600, 86400].first { span / $0 <= 60 } ?? 86400
-    }
-
-    private func height(_ bytes: UInt64, _ point: Investigation.Point) -> Double {
-        block == nil ? Double(bytes) / 1e6 / max(1, point.end.timeIntervalSince(point.start)) : Double(bytes) / 1e9
-    }
-
-    private var points: [Investigation.Point] {
-        guard let block else { return result.timeline }
-        return result.blocks(of: block)
-    }
+    private let block: TimeInterval?
+    private let palette: Palette
+    private let points: [Investigation.Point]
+    private let segments: [Segment]
 
     /// Ticks on round clock times in the local time zone.
     static func ticks(from start: Date, to end: Date, calendar: Calendar = .current) -> [Date] {
@@ -215,23 +227,41 @@ struct TimelineChart: View {
         return found.filter { $0.timeIntervalSince(start) > span * 0.06 && end.timeIntervalSince($0) > span * 0.06 }
     }
 
-    private var names: [String] {
-        let palette = Palette(result)
-        return palette.leaders + ((result.swapBytes ?? 0) > 0 ? [Palette.swapping] : []) + [Palette.other]
+    var names: [String] {
+        let visible = Set(segments.map(\.name))
+        let ordered = palette.labels + [Palette.swapping, Palette.other, Palette.total]
+        return ordered.filter(visible.contains)
     }
 
-    private var segments: [Segment] {
+    static func parts(_ point: Investigation.Point, leaders: [String]) -> [(String, UInt64)] {
+        if point.exceedsSSD { return [(Palette.total, point.writtenBytes)] }
+        var parts = leaders.map { name in (name, point.sources.first { $0.name == name }?.writtenBytes ?? 0) }
+        parts.append((Palette.swapping, point.swapBytes))
+        let named = parts.reduce(0) { $0 + $1.1 }
+        parts.append((Palette.other, point.writtenBytes > named ? point.writtenBytes - named : 0))
+        return parts
+    }
+
+    init(result: Investigation) {
+        self.result = result
+        let span = result.end.timeIntervalSince(result.start)
+        let block: TimeInterval? = span <= 3 * 3600 ? nil : [900, 1800, 3600, 10800, 21600, 86400].first { span / $0 <= 60 } ?? 86400
+        self.block = block
         let palette = Palette(result)
-        return points.flatMap { point -> [Segment] in
-            var parts = palette.leaders.map { name in (name, point.sources.first { $0.name == name }?.writtenBytes ?? 0) }
-            parts.append((Palette.swapping, point.swapBytes))
-            let named = parts.reduce(0) { $0 + $1.1 }
-            parts.append((Palette.other, point.writtenBytes > named ? point.writtenBytes - named : 0))
+        self.palette = palette
+        points = block.map { result.blocks(of: $0) } ?? result.timeline
+        segments = points.flatMap { point -> [Segment] in
+            let parts = Self.parts(point, leaders: palette.leaders)
+            let divisor = block == nil ? 1e6 * max(1, point.end.timeIntervalSince(point.start)) : 1e9
+            let writerCount = point.exceedsSSD ? 0 : palette.leaders.count
             var base = 0.0
-            return parts.compactMap { name, bytes in
+            return parts.enumerated().compactMap { index, part in
+                let (raw, bytes) = part
                 guard bytes > 0 else { return nil }
-                defer { base += height(bytes, point) }
-                return Segment(id: "\(point.start.timeIntervalSince1970)\(name)", point: point, name: name, from: base, to: base + height(bytes, point))
+                let name = index < writerCount ? palette.writerLabel(raw) : raw
+                let from = base
+                base += Double(bytes) / divisor
+                return Segment(id: "\(point.start.timeIntervalSince1970)\(name)", point: point, name: name, bytes: bytes, from: from, to: base)
             }
         }
     }
@@ -249,7 +279,7 @@ struct TimelineChart: View {
     }
 
     var body: some View {
-        let palette = Palette(result), gaps = gaps
+        let gaps = gaps
         LabeledSection(title: "When") {
             Text(caption).font(.callout).foregroundStyle(Style.muted).monospacedDigit().lineLimit(1)
             Chart {
@@ -264,7 +294,7 @@ struct TimelineChart: View {
                     .foregroundStyle(palette.color(segment.name))
                     .opacity(hovered == nil || hovered?.start == segment.point.start ? 1 : 0.45)
                     .accessibilityLabel("\(readable.time(segment.point.start)), \(segment.name)")
-                    .accessibilityValue(Readable.bytes(UInt64((segment.to - segment.from) * (block == nil ? 1e6 * segment.point.end.timeIntervalSince(segment.point.start) : 1e9))))
+                    .accessibilityValue(Readable.bytes(segment.bytes))
                 }
             }
             .chartXScale(domain: result.start...max(result.end, result.start.addingTimeInterval(60)))
@@ -302,6 +332,9 @@ struct TimelineChart: View {
                 }
             }
             .font(.caption).foregroundStyle(Style.muted).accessibilityHidden(true)
+            if points.contains(where: \.exceedsSSD) {
+                Text("Where app totals exceed SSD writes, the bar shows the SSD total without a breakdown.").font(.caption).foregroundStyle(Style.muted)
+            }
             if !gaps.isEmpty {
                 Text("Shaded: asleep or recorded without detail. Any writes then still count in the total.").font(.caption).foregroundStyle(Style.muted)
             }
@@ -317,6 +350,7 @@ struct TimelineChart: View {
         }
         var names = point.sources.prefix(2).map { "\($0.name) \(Readable.bytes($0.writtenBytes))" }
         if point.swapBytes > 0 { names.append("swapping \(Readable.bytes(point.swapBytes))") }
+        if point.exceedsSSD { names = ["SSD breakdown unavailable"] }
         let time = point.end.timeIntervalSince(point.start) > 90 ? readable.range(point.start, point.end) : point.start.formatted(date: .omitted, time: .standard)
         return "\(time)  \(Readable.bytes(point.writtenBytes))" + (names.isEmpty ? "" : "  " + names.joined(separator: ", "))
     }

@@ -241,7 +241,6 @@ public final class History {
                       source TEXT NOT NULL, timestamp REAL NOT NULL, payload BLOB NOT NULL,
                       UNIQUE(machine, device, source, timestamp));
                     CREATE INDEX IF NOT EXISTS history_by_time ON measurements(timestamp);
-                    PRAGMA user_version=1;
                     """)
             case 1, 2, 3, 4, 5, 6: break
             default: throw WritewakeError("Unsupported history schema version \(version)")
@@ -250,14 +249,12 @@ public final class History {
                 try Self.execute(connection, """
                     CREATE TABLE IF NOT EXISTS anomalies(
                       id TEXT PRIMARY KEY, timestamp REAL NOT NULL, payload BLOB NOT NULL);
-                    PRAGMA user_version=2;
                     """)
             }
             if version < 3 {
                 try Self.execute(connection, """
                     CREATE TABLE IF NOT EXISTS native_windows(
                       id INTEGER PRIMARY KEY, timestamp REAL NOT NULL, payload BLOB NOT NULL);
-                    PRAGMA user_version=3;
                     """)
             }
             if version < 4 {
@@ -271,7 +268,6 @@ public final class History {
                     CREATE INDEX IF NOT EXISTS attempts_by_time ON capture_attempts(timestamp);
                     CREATE INDEX IF NOT EXISTS window_by_time ON native_windows(timestamp);
                     CREATE INDEX IF NOT EXISTS anomaly_by_time ON anomalies(timestamp);
-                    PRAGMA user_version=4;
                     """)
             }
             if version < 5 {
@@ -400,16 +396,11 @@ public final class History {
             """) { query in
             try Self.bind(query, 1, measurement.machine)
             try Self.bind(query, 2, measurement.device)
-            guard try Self.bindAndMatch(query, measurement, payload: payload) else { return false }
-            return true
+            try Self.bind(query, 3, measurement.source)
+            guard sqlite3_bind_double(query, 4, measurement.time.timeIntervalSince1970) == SQLITE_OK,
+                  sqlite3_step(query) == SQLITE_ROW else { return false }
+            return payload == Self.blob(query)
         }
-    }
-
-    private static func bindAndMatch(_ query: OpaquePointer, _ measurement: StorageSample, payload: Data) throws -> Bool {
-        try bind(query, 3, measurement.source)
-        guard sqlite3_bind_double(query, 4, measurement.time.timeIntervalSince1970) == SQLITE_OK,
-              sqlite3_step(query) == SQLITE_ROW else { return false }
-        return payload == blob(query)
     }
 
     public func read(device: String? = nil) throws -> [StorageSample] {
@@ -728,16 +719,24 @@ public final class History {
             """) { query in
             guard sqlite3_bind_double(query, 1, cutoff.timeIntervalSince1970) == SQLITE_OK else { throw Self.error(db) }
             var output: [(String, String)] = []
-            while sqlite3_step(query) == SQLITE_ROW {
-                output.append((Self.string(query), sqlite3_column_text(query, 1).map { String(cString: $0) } ?? ""))
+            while true {
+                switch sqlite3_step(query) {
+                case SQLITE_ROW:
+                    output.append((Self.string(query), sqlite3_column_text(query, 1).map { String(cString: $0) } ?? ""))
+                case SQLITE_DONE: return output
+                default: throw Self.error(db)
+                }
             }
-            return output
         }
         for (machine, device) in series {
             let key = "smart_rollup:" + machine + ":" + device
             let mark = try Self.statement(db, "SELECT value FROM metadata WHERE key=?") { query -> Double in
                 try Self.bind(query, 1, key)
-                return sqlite3_step(query) == SQLITE_ROW ? Double(Self.string(query)) ?? -.infinity : -.infinity
+                switch sqlite3_step(query) {
+                case SQLITE_ROW: return Double(Self.string(query)) ?? -.infinity
+                case SQLITE_DONE: return -.infinity
+                default: throw Self.error(db)
+                }
             }
             let rows: [(id: Int64, sample: StorageSample)] = try Self.statement(db, """
                 SELECT id,payload FROM measurements WHERE machine=? AND device=? AND source='live'

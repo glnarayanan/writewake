@@ -214,7 +214,7 @@ public struct Interval: Codable {
         var flags: [String] = []
         let sameBoot = previous.boot != nil && previous.boot == current.boot
         let continuousSeconds = sameBoot ? Self.seconds(previous.continuous, current.continuous) : nil
-        let active = sameBoot ? Self.seconds(previous.awake, current.awake) : nil
+        let active = Self.awakeDelta(previous, current)
         let utcElapsed = end.timeIntervalSince(start)
         if !sameBoot { flags.append("boot continuity unknown or changed") }
         if previous.collectorSession != current.collectorSession {
@@ -254,13 +254,7 @@ public struct Interval: Codable {
         readBytes = SMART.bytes(delta("data_units_read"))
         writeCommands = delta("host_writes")
         readCommands = delta("host_reads")
-        if sameBoot, previous.system?.pageSize == current.system?.pageSize,
-           let before = previous.system?.vm["swapouts"],
-           let after = current.system?.vm["swapouts"], after >= before {
-            swapOutPages = after - before
-        } else {
-            swapOutPages = nil
-        }
+        swapOutPages = Self.swapDelta(previous, current)
         if flags.isEmpty, let writeBytes, let bytes = Double(writeBytes), let wallSeconds {
             writeBytesPerSecond = bytes / wallSeconds
         } else {
@@ -273,6 +267,18 @@ public struct Interval: Codable {
             averageWriteCommandBytes = nil
         }
         self.flags = flags
+    }
+
+    // These counters belong to the host, even when the endpoints came from different drives.
+    static func awakeDelta(_ previous: StorageSample, _ current: StorageSample) -> Double? {
+        guard previous.boot != nil, previous.boot == current.boot else { return nil }
+        return seconds(previous.awake, current.awake)
+    }
+
+    static func swapDelta(_ previous: StorageSample, _ current: StorageSample) -> UInt64? {
+        guard previous.boot != nil, previous.boot == current.boot, previous.system?.pageSize == current.system?.pageSize,
+              let before = previous.system?.vm["swapouts"], let after = current.system?.vm["swapouts"], after >= before else { return nil }
+        return after - before
     }
 
     private static func seconds(_ before: UInt64?, _ after: UInt64?) -> Double? {

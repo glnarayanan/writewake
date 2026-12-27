@@ -79,16 +79,6 @@ func measure(_ history: History, devices: [Device], provider: SmartctlProvider?,
     return measurements
 }
 
-func collect(_ history: History, devices: [Device], provider: SmartctlProvider?, nativeWindow: NativeWindow? = nil,
-                     expectedInterval: Double? = nil, system: SystemMetrics = NativeCollectors.system()) throws -> [StorageSample] {
-    let measurements = measure(history, devices: devices, provider: provider, system: system, expectedInterval: expectedInterval)
-    guard !measurements.isEmpty || nativeWindow != nil else {
-        throw WritewakeError("No internal SSD with unambiguous hardware identity was discovered")
-    }
-    try history.append(measurements, nativeWindow: nativeWindow)
-    return measurements
-}
-
 private func show(_ reports: [DeviceReport], status: Bool) {
     if reports.isEmpty { Terminal.line("No matching measurements") }
     for row in reports {
@@ -376,8 +366,12 @@ private func run() throws {
     case "sample":
         try args.done()
         let history = try openHistory()
-        let rows = try collect(history, devices: NativeCollectors.devices(salt: history.salt),
-                               provider: SmartctlProvider.discover().map(SmartctlProvider.init))
+        let rows = measure(history, devices: try NativeCollectors.devices(salt: history.salt),
+                           provider: SmartctlProvider.discover().map(SmartctlProvider.init), system: NativeCollectors.system())
+        guard !rows.isEmpty else {
+            throw WritewakeError("No internal SSD with unambiguous hardware identity was discovered")
+        }
+        try history.append(rows)
         if json { try emit(rows) }
         else {
             for row in rows {
@@ -705,9 +699,22 @@ private func investigate(_ insights: Insights, target: String?, from: String?, t
     if from != nil || to != nil {
         guard let from else { throw WritewakeError("Supply --from with --to") }
         let start = try date(from)
-        var end = try to.map(date) ?? insights.now
-        // 23:00 to 01:00 crosses midnight.
-        if end <= start, let to, to.contains(":"), to.count == 5 { end = end.addingTimeInterval(86400) }
+        let end: Date
+        if let to, to.wholeMatch(of: /[0-9]{1,2}:[0-9]{2}(:[0-9]{2})?/) != nil {
+            let parts = to.split(separator: ":").compactMap { Int($0) }
+            var clock = DateComponents()
+            clock.hour = parts[0]
+            clock.minute = parts[1]
+            clock.second = parts.count == 3 ? parts[2] : 0
+            let calendar = insights.readable.calendar
+            guard let next = calendar.nextDate(after: start, matching: clock, matchingPolicy: .strict),
+                  let tomorrow = calendar.date(byAdding: .day, value: 1, to: start), next <= tomorrow else {
+                throw WritewakeError("Invalid end time for this period")
+            }
+            end = next
+        } else {
+            end = try to.map(date) ?? insights.now
+        }
         return try insights.investigate(from: start, to: end)
     }
     let target = target ?? "latest"

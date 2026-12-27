@@ -53,7 +53,13 @@ public struct Overview: Codable, Sendable {
     public let verdict: String
     public let days: [DayUsage]
     public let apps: [AppUsage]
-    /// Share of the last 24 hours that the listed apps, services and swap account for.
+    // Keep the version 1 summary payload capped at twelve writers.
+    var hiddenWriterBytes: UInt64?
+    public var allWriterBytes: UInt64 {
+        apps.reduce(swapBytes + (hiddenWriterBytes ?? 0)) { $0 + $1.writtenBytes }
+    }
+
+    /// Share of the last 24 hours that all known apps, services and swap account for.
     public let explainedShare: Double?
     /// Apps wrote clearly more than the SSD recorded, so other disks are among their totals.
     public let includesOtherDisks: Bool
@@ -81,7 +87,6 @@ public final class Insights {
     let windows: [NativeWindow]
     let slices: [Slice]
     let marks: [IncidentReference]
-    let lookbackDays: Int
     private(set) public lazy var events: [ActivityEvent] = buildEvents()
     private(set) public lazy var days: [DayUsage] = ActivityBuilder.days(slices, calendar: readable.calendar)
 
@@ -90,7 +95,6 @@ public final class Insights {
         self.history = history
         self.readable = readable
         self.now = now
-        self.lookbackDays = lookbackDays
         let since = now.addingTimeInterval(-Double(lookbackDays) * 86400)
         // Clock changes can save a reading in the future, or a batch that ends before it starts.
         samples = try history.samples(since: since).filter { $0.time <= now.addingTimeInterval(300) }
@@ -103,7 +107,7 @@ public final class Insights {
     }
 
     public var recordedSince: Date? { slices.first?.start }
-    public var recordedUntil: Date? { slices.last?.end }
+    public var recordedUntil: Date? { slices.lazy.map(\.end).max() }
     /// Older readings are kept as hourly totals, which can hide a short burst.
     var detailedSince: Date? {
         slices.last { !$0.unmonitored && ($0.awake ?? 0) > 900 }?.end ?? recordedSince
@@ -167,6 +171,7 @@ public final class Insights {
         format.locale = Locale(identifier: "en_US_POSIX")
         format.timeZone = readable.calendar.timeZone
         format.dateFormat = "MMdd-HHmm"
+        let latest = recordedUntil
         return ActivityBuilder.runs(slices).map { run in
             let start = run.first!.activeStart, end = run.last!.end
             var id = format.string(from: start)
@@ -179,7 +184,7 @@ public final class Insights {
                 // Seconds of awake time do not support a rate worth quoting.
                 peakBytesPerHour: run.filter { ($0.awake ?? 0) >= 60 }.compactMap(\.bytesPerHour).max(),
                 afterWake: woke(before: start),
-                ongoing: run.endIndex == slices.endIndex && now.timeIntervalSince(end) < 1200 && monitor.state == .running,
+                ongoing: end == latest && now.timeIntervalSince(end) < 1200 && monitor.state == .running,
                 topSources: usage(from: run.first!.start, to: end).rows
                     .filter { $0.kind != .kernel }.prefix(3).map(\.title),
                 alerts: marks.count { $0.time > start && $0.time <= end.addingTimeInterval(60) })
@@ -407,7 +412,7 @@ public final class Insights {
         if let errors = number("media_errors"), errors > 0 { reasons.append("The SSD has recorded \(errors) media errors.") }
         let level: SSDHealth.Level = !reasons.isEmpty ? .attention : smart.passed == true ? .good : .unknown
         let lifetime = smart.lifetimeWriteBytes.flatMap(UInt64.init)
-        let first = slices.first?.start, last = slices.last?.end
+        let first = recordedSince, last = recordedUntil
         var average: Double?
         if let first, let last, last.timeIntervalSince(first) >= 3 * 86400 {
             average = Double(slices.reduce(0) { $0 + $1.bytes }) / (last.timeIntervalSince(first) / 86400)
@@ -440,7 +445,7 @@ public final class Insights {
         let apps = apps(from: dayAgo)
         let explained = apps.reduce(0) { $0 + $1.writtenBytes } + swap
         let spills = Self.exceeds(explained, measured: last24)
-        let undated = slices.filter { $0.unmonitored && $0.end > dayAgo && !$0.dated(from: today) && $0.bytes > 0 }
+        let undated = slices.filter { $0.unmonitored && $0.end > dayAgo && !$0.dated(from: dayAgo) && $0.bytes > 0 }
         let verdict: String
         switch level {
         case _ where slices.isEmpty: verdict = monitor.isHealthy ? "Your first numbers appear about five minutes after monitoring starts" : "No writes are recorded yet"
@@ -454,6 +459,7 @@ public final class Insights {
                         last24HoursBytes: slices.isEmpty ? nil : last24, todayBytes: slices.isEmpty ? nil : written,
                         usualByNowBytes: byNow.map { UInt64($0.median) }, usualDayBytes: usualDay.map { UInt64($0.median) },
                         level: level, verdict: verdict, days: Array(days.suffix(14)), apps: Array(apps.prefix(12)),
+                        hiddenWriterBytes: apps.count > 12 ? apps.dropFirst(12).reduce(0) { $0 + $1.writtenBytes } : nil,
                         explainedShare: last24 == 0 || apps.isEmpty || spills ? nil : min(1, Double(explained) / Double(last24)),
                         includesOtherDisks: spills, undatedBytes: undated.isEmpty ? nil : undated.reduce(0) { $0 + $1.bytes },
                         undatedSince: undated.first?.start,

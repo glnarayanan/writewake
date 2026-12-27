@@ -48,17 +48,38 @@ main() {
     unzip -q "$work/$archive" -d "$work/x"
     (cd "$work/x" && shasum -a 256 -c SHA256SUMS >/dev/null) || die "archive contents fail their checksums."
     codesign --verify --strict "$work/x/writewake" 2>/dev/null || die "signature check failed."
-    [[ $("$work/x/writewake" --version) == "writewake $version" ]] || die "version check failed."
+    local reported
+    reported=$("$work/x/writewake" --version) && [[ $reported == "writewake $version" ]] || die "version check failed."
 
     mkdir -p "$dir"
     [[ -O $dir && -z $(find "$dir" -maxdepth 0 \( -perm -020 -o -perm -002 \)) ]] ||
         die "$dir must belong to you and not be writable by others."
     [[ ! -L $target ]] || die "$target is a symlink, perhaps from Homebrew. Use brew upgrade instead."
-    [[ ! -e $target || -O $target ]] || die "$target belongs to another user."
-    # Same-directory rename, so a running watcher keeps its old file and PATH never sees half a binary.
-    install -m 755 "$work/x/writewake" "$dir/.writewake.new"
-    mv -f "$dir/.writewake.new" "$target"
-    echo "Installed $("$target" --version) at $target"
+    [[ ! -e $target || ( -f $target && -O $target ) ]] || die "$target must be a regular file owned by you."
+    # Keep the prior inode until the replacement passes its probe at the installed path.
+    stage=$(mktemp -d "$dir/.writewake.XXXXXXXX")
+    trap 'rm -rf "$work" "$stage"' EXIT
+    install -m 755 "$work/x/writewake" "$stage/candidate"
+    (
+        cd "$stage"
+        if [[ -f ../writewake ]]; then ln ../writewake previous; fi
+        ln candidate new
+        mv -f new ../writewake
+    )
+    if ! reported=$("$target" --version) || [[ $reported != "writewake $version" ]]; then
+        if [[ $target -ef $stage/candidate ]]; then
+            if [[ -f $stage/previous ]]; then
+                if ! (cd "$stage" && mv -f previous ../writewake); then
+                    trap 'rm -rf "$work"' EXIT
+                    die "rollback failed. Recover the prior binary from $stage/previous."
+                fi
+            else
+                rm -f "$target"
+            fi
+        fi
+        die "installed version check failed."
+    fi
+    echo "Installed writewake $version at $target"
 
     case ":$PATH:" in *":$dir:"*) ;; *) echo "Add $dir to PATH, for example: echo 'export PATH=\"$dir:\$PATH\"' >> ~/.zshrc" ;; esac
     command -v smartctl >/dev/null || echo "For SSD health counters, install smartmontools (brew install smartmontools)."
@@ -66,10 +87,11 @@ main() {
 }
 
 uninstall() {
-    local target=$1
+    local target=$1 reported
     if [[ ! -e $target && ! -L $target ]]; then echo "Nothing to remove at $target"; return; fi
     [[ -f $target && ! -L $target && -O $target ]] || { echo "writewake install: $target was not installed by this script. Left in place." >&2; exit 1; }
-    [[ $("$target" --version 2>/dev/null) == "writewake "* ]] || { echo "writewake install: $target is not writewake. Left in place." >&2; exit 1; }
+    reported=$("$target" --version 2>/dev/null) && [[ $reported == "writewake "* ]] ||
+        { echo "writewake install: $target is not writewake. Left in place." >&2; exit 1; }
     rm -f "$target"
     echo "Removed $target. History in ~/Library/Application Support/writewake was kept."
 }

@@ -32,14 +32,13 @@ private final class ArrowWater: NSView {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     let store = Store(directory: WritewakeMenu.directory)
     let navigator = Navigator()
     private(set) var item: NSStatusItem!
     let popover = NSPopover()
     private(set) var window: NSWindow?
     private(set) var settings: NSWindow?
-    private var timer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -50,7 +49,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         NSApp.mainMenu = menu()
 
         popover.behavior = .transient
-        popover.delegate = self
         let host = NSHostingController(rootView: GlanceView(store: store, navigator: navigator))
         host.sizingOptions = .preferredContentSize
         popover.contentViewController = host
@@ -77,7 +75,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         let timer = Timer(timeInterval: 300, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.store.refresh() } }
         timer.tolerance = 90
         RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
         #if DEBUG
         Snapshots.runIfAsked(self)
         #endif
@@ -99,7 +96,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         let bytes = choice == .today ? overview?.todayBytes : choice == .day ? overview?.last24HoursBytes : nil
         button.title = bytes.map { " " + Self.compact($0) } ?? ""
         button.toolTip = overview.map { "\($0.verdict). \($0.monitor.headline)." }
-        button.setAccessibilityLabel("writewake" + (overview.map { ", \(Readable.bytes($0.todayBytes ?? 0)) written today, \($0.verdict)" } ?? ""))
+        button.setAccessibilityLabel(Self.statusLabel(overview))
+    }
+
+    static func statusLabel(_ overview: Overview?) -> String {
+        guard let overview else { return "writewake" }
+        let today = overview.todayBytes.map { Readable.bytes($0) + " written today" } ?? "No data today"
+        return "writewake, \(today), \(overview.verdict)"
     }
 
     /// Fewer digits than elsewhere, so the menu bar does not shift with every update.
@@ -146,7 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         front(window)
     }
 
-    func showSettings() {
+    @objc func showSettings() {
         popover.performClose(nil)
         if settings == nil {
             let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(store: store)))
@@ -181,7 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         let main = NSMenu()
         let app = NSMenuItem(), edit = NSMenuItem(), window = NSMenuItem()
         app.submenu = NSMenu()
-        app.submenu?.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        app.submenu?.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
         app.submenu?.addItem(.separator())
         app.submenu?.addItem(withTitle: "Hide writewake", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.submenu?.addItem(withTitle: "Quit writewake", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -194,8 +197,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         [app, edit, window].forEach(main.addItem)
         return main
     }
-
-    @objc private func openSettings() { showSettings() }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let place = response.notification.request.content.userInfo["place"] as? String

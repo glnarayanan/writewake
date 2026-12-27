@@ -6,7 +6,6 @@ import Testing
 /// thirty-second driver points with sources.
 final class Lab {
     static let zone = TimeZone(identifier: "UTC")!
-    /// Midnight at the start of a Thursday.
     static let midnight = Date(timeIntervalSince1970: 1_800_057_600)
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let history: History
@@ -286,9 +285,169 @@ final class Lab {
     let insights = try lab.insights(now: Lab.at(3, 13))
     let narrow = try insights.investigate(from: Lab.at(3, 12, 1), to: Lab.at(3, 12, 2))
     #expect(narrow.start == Lab.at(3, 12) && narrow.end == Lab.at(3, 12, 5))
-    #expect(narrow.writtenBytes == 900_096_000 || narrow.writtenBytes == 899_584_000)
+    #expect(narrow.writtenBytes == 899_584_000)
     #expect(narrow.coverage.notes.contains { $0.contains("more than you asked for") })
     // A few minutes at the edge of a long period are not worth a warning.
     let day = try insights.investigate(from: Lab.at(3, 12, 2), to: Lab.at(3, 13))
     #expect(!day.coverage.notes.contains { $0.contains("more than you asked for") })
+}
+
+@Test func rollingDayDoesNotExcludeAGapItAlreadyCounted() throws {
+    for hour in [16, 25] {
+        let lab = try Lab()
+        try lab.stretch(from: Lab.at(1, 14), bytes: 102_400_000)
+        try lab.stretch(from: Lab.at(1, hour), bytes: 102_400_000, missed: 1_024_000_000)
+        let page = try lab.insights(now: Lab.at(2, 10)).overview()
+        #expect(page.last24HoursBytes == 1_228_800_000)
+        #expect(page.undatedNote == nil)
+        #expect(page.todayBytes == (hour == 16 ? 0 : 102_400_000))
+    }
+}
+
+@Test func disjointDrivesKeepTheirIntervalsWithoutDoublingSwap() throws {
+    let lab = try Lab()
+    func row(_ minute: Int, _ drive: String, units: Int) -> StorageSample {
+        var sample = lab.sample(Lab.at(1, 9, minute), counters: ["data_units_written": String(units)])
+        sample.device = drive
+        sample.system?.vm["swapouts"] = UInt64(minute)
+        return sample
+    }
+    let first = [row(0, "A", units: 0), row(5, "A", units: 100)]
+    let next = row(5, "B", units: 0)
+    #expect(ActivityBuilder.slices(first + [row(6, "B", units: 0)], windows: []).map(\.bytes) == [51_200_000])
+    let both = ActivityBuilder.slices(first + [next, row(10, "B", units: 200)], windows: [])
+    #expect(both.map(\.bytes) == [51_200_000, 102_400_000])
+    let together = ActivityBuilder.slices(first + [row(0, "B", units: 0), row(5, "B", units: 200)], windows: [])
+    #expect(together.map(\.bytes) == [153_600_000])
+    #expect(together.first?.swap == 5 * 16_384)
+}
+
+@Test func aDriveReturningFromAGapDoesNotInventABurstOnAnotherDrive() throws {
+    let lab = try Lab()
+    try lab.stretch(from: Lab.at(1, 8, 15), bytes: 10_000_000_000)
+    let windows = try lab.history.windows(since: Lab.at(1, 8))
+    #expect(!windows.isEmpty)
+    func row(_ second: Int, _ drive: String, units: Int = 0) -> StorageSample {
+        var sample = lab.sample(Lab.at(1, 8).addingTimeInterval(Double(second)), counters: ["data_units_written": String(units)])
+        sample.device = drive
+        sample.system?.vm["swapouts"] = UInt64(second)
+        return sample
+    }
+    // Drives sampled one second apart still yield two distinct polling intervals.
+    let staggered = [row(0, "A"), row(1, "B"), row(300, "A", units: 1), row(301, "B", units: 2),
+                     row(600, "A", units: 4), row(601, "B", units: 6)]
+    let polls = ActivityBuilder.slices(staggered, windows: [])
+    #expect(polls.map(\.bytes) == [3 * 512_000, 7 * 512_000])
+    #expect(polls.reduce(0) { $0 + ($1.swap ?? 0) } == 601 * 16_384)
+
+    for overlap in [1, 3601] {
+        let samples = [row(0, "A"), row(7200 - overlap, "B"), row(7200, "A", units: 117_188), row(7500, "B")]
+        let slices = ActivityBuilder.slices(samples, windows: windows)
+        #expect(slices.first?.start == Lab.at(1, 8))
+        #expect(slices.first?.unmonitored == true)
+        #expect(slices.reduce(0) { $0 + $1.bytes } == 117_188 * 512_000)
+        #expect(slices.reduce(0) { $0 + ($1.swap ?? 0) } == 7500 * 16_384)
+        #expect(slices.reduce(0) { $0 + ($1.awake ?? 0) } == 7500)
+        #expect(ActivityBuilder.runs(slices).isEmpty)
+    }
+}
+
+@Test func overviewRoundTripKeepsWritersBeyondTheDisplayLimit() throws {
+    let lab = try Lab()
+    for batch in 0..<3 {
+        let writers = (1...5).map { ActivitySource(name: "Editor \(batch * 5 + $0)", kind: .app, writtenBytes: 1_024_000) }
+        try lab.stretch(from: Lab.at(1, 9, batch * 5), bytes: 5_120_000, sources: writers)
+    }
+    let overview = try lab.insights(now: Lab.at(1, 10)).overview()
+    #expect(overview.apps.count == 12)
+    #expect(overview.allWriterBytes == 15_360_000)
+    let encoded = try JSONEncoder().encode(overview)
+    let decoded = try JSONDecoder().decode(Overview.self, from: encoded)
+    #expect(decoded.allWriterBytes == overview.allWriterBytes)
+
+    var legacy = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    legacy.removeValue(forKey: "hiddenWriterBytes")
+    let old = try JSONDecoder().decode(Overview.self, from: JSONSerialization.data(withJSONObject: legacy))
+    #expect(old.allWriterBytes == 12_288_000)
+}
+
+@Test(arguments: [0, 20_000])
+func measuredBurstSurvivesAnotherDrivesOvernightGap(gapUnits: Int) throws {
+    let lab = try Lab()
+    func row(_ minute: Int, _ drive: String, units: Int) -> StorageSample {
+        var sample = lab.sample(Lab.at(1, 0, minute), counters: ["data_units_written": String(units)])
+        sample.device = drive
+        sample.system?.vm["swapouts"] = UInt64(60 + minute)
+        return sample
+    }
+    var samples = [row(-60, "A", units: 0), row(25, "B", units: 0)]
+    for minute in stride(from: 30, through: 65, by: 5) {
+        if minute == 60 { samples.append(row(minute, "A", units: gapUnits)) }
+        samples.append(row(minute, "B", units: 6_000))
+    }
+    try lab.history.append(samples)
+    let insights = try lab.insights(now: Lab.at(1, 1, 6))
+    let page = insights.overview()
+    #expect(page.todayBytes == 3_072_000_000)
+    #expect(page.last24HoursBytes == UInt64(6_000 + gapUnits) * 512_000)
+    #expect(page.swapBytes == 125 * 16_384)
+    #expect(insights.slices.reduce(0) { $0 + ($1.awake ?? 0) } == 125 * 60)
+    #expect(insights.days.last?.writtenBytes == 3_072_000_000)
+    #expect(insights.events.map(\.writtenBytes) == [3_072_000_000])
+    #expect(insights.events.first?.start == Lab.at(1, 0, 25))
+    #expect(insights.events.first?.end == Lab.at(1, 0, 30))
+}
+
+@Test func staggeredDrivesKeepDistinctPolls() throws {
+    let lab = try Lab()
+    var samples: [StorageSample] = []
+    for poll in [0, 300, 600] {
+        for offset in [0, 6, 12] {
+            let second = poll + offset
+            var row = lab.sample(Lab.at(1, 9).addingTimeInterval(Double(second)),
+                                 counters: ["data_units_written": poll == 0 ? "0" : "2000"])
+            row.device = "ssd-\(offset)"
+            row.system?.vm["swapouts"] = UInt64(second)
+            samples.append(row)
+        }
+    }
+    let slices = ActivityBuilder.slices(samples, windows: [])
+    #expect(slices.map(\.bytes) == [3_072_000_000, 0])
+    #expect(slices.reduce(0) { $0 + ($1.awake ?? 0) } == 612)
+    #expect(slices.reduce(0) { $0 + ($1.swap ?? 0) } == 612 * 16_384)
+    #expect(ActivityBuilder.runs(slices).first?.count == 1)
+}
+
+@Test func aGapStartingDuringABurstKeepsItsOwnBytesAndEndTime() throws {
+    let lab = try Lab()
+    func row(_ minute: Int, _ drive: String, units: Int) -> StorageSample {
+        var sample = lab.sample(Lab.at(1, 9, minute), counters: ["data_units_written": String(units)])
+        sample.device = drive
+        return sample
+    }
+    try lab.history.append([row(0, "A", units: 0), row(2, "B", units: 0), row(5, "A", units: 6_000),
+                            row(10, "A", units: 12_000), row(65, "B", units: 20_000)])
+    let insights = try lab.insights(now: Lab.at(1, 10, 6))
+    #expect(insights.recordedUntil == Lab.at(1, 10, 5))
+    #expect(insights.days.last?.writtenBytes == 32_000 * 512_000)
+    #expect(insights.days.last?.complete == false)
+    #expect(insights.events.map(\.writtenBytes) == [12_000 * 512_000])
+    #expect(insights.events.first?.awakeSeconds == 600)
+}
+
+@Test func unequalDriveSpansKeepTheLongerMeasurement() throws {
+    let lab = try Lab()
+    func row(_ second: Int, _ drive: String, units: Int = 0) -> StorageSample {
+        var sample = lab.sample(Lab.at(1, 9).addingTimeInterval(Double(second)), counters: ["data_units_written": String(units)])
+        sample.device = drive
+        return sample
+    }
+    // The slow drive's counter covers most of the first poll as well as the second.
+    for offset in [0, 1] {
+        let samples = [row(0, "A"), row(offset, "B"), row(300, "A"), row(600 + offset, "B", units: 6_000)]
+        let slices = ActivityBuilder.slices(samples, windows: [])
+        #expect(slices.map(\.bytes) == [3_072_000_000])
+        #expect(slices.first?.awake == Double(600 + offset))
+        #expect(ActivityBuilder.runs(slices).isEmpty)
+    }
 }

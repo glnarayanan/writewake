@@ -73,7 +73,7 @@ func overviewPage(_ insights: Insights, utc: Bool) {
     if !page.apps.isEmpty || page.swapBytes > 0 {
         print()
         Terminal.heading("Who wrote most, last 24 hours")
-        writers(page.apps, swap: page.swapBytes, total: page.last24HoursBytes, limit: 6)
+        writers(page.apps, swap: page.swapBytes, total: page.last24HoursBytes, limit: 6, allWriterBytes: page.allWriterBytes)
         if page.includesOtherDisks { Terminal.line(Overview.otherDisksNote) }
     }
     if page.events.isEmpty {
@@ -92,13 +92,13 @@ func overviewPage(_ insights: Insights, utc: Bool) {
         : "Next  writewake investigate \(page.events[0].id)  or  writewake apps")
 }
 
-private func writers(_ apps: [AppUsage], swap: UInt64, total: UInt64?, limit: Int) {
+private func writers(_ apps: [AppUsage], swap: UInt64, total: UInt64?, limit: Int, allWriterBytes: UInt64? = nil) {
     var rows = apps.map { ($0.name, $0.writtenBytes, $0.typicalDayBytes.map { "usually \(Readable.bytes($0))/day" } ?? "") }
     if swap > 0 { rows.append(("Memory swapping", swap, "memory moved to SSD")) }
     rows.sort { $0.1 > $1.1 }
     let largest = rows.first?.1 ?? 0
     for entry in rows.prefix(limit) { row(entry.0, Readable.bytes(entry.1), bar: bar(entry.1, of: largest), entry.2) }
-    let named = rows.reduce(0) { $0 + $1.1 }
+    let named = allWriterBytes ?? rows.reduce(0) { $0 + $1.1 }
     let listed = rows.prefix(limit).reduce(0) { $0 + $1.1 }
     if named > listed { row("Everything else", Readable.bytes(named - listed)) }
     if let total, total > named, Double(total - named) >= 0.05 * Double(total) {
@@ -161,8 +161,8 @@ func investigationPage(_ result: Investigation, _ insights: Insights) {
         // Leave out traces once the leading writers are listed.
         let floor = (result.writtenBytes ?? 0) / 100
         for entry in rows.prefix(8).enumerated().filter({ $0.offset < 3 || $0.element.1 >= floor }).map(\.element) { row(entry.0, Readable.bytes(entry.1), bar: bar(entry.1, of: largest), entry.2) }
-        if let missing = result.unexplainedBytes, let total = result.writtenBytes, Double(missing) >= 0.02 * Double(total) {
-            row("Not matched to an app", Readable.bytes(missing), bar: bar(missing, of: largest), Readable.percent(Double(missing) / Double(total)))
+        if let missing = result.unexplainedBytes, let total = result.writtenBytes, let share = Investigation.unmatchedShare(missing: missing, total: total) {
+            row("Not matched to an app", Readable.bytes(missing), bar: bar(missing, of: largest), Readable.percent(share))
         }
     }
 
@@ -195,10 +195,11 @@ func investigationPage(_ result: Investigation, _ insights: Insights) {
 
 func appsPage(_ insights: Insights, _ apps: [AppUsage], swap: UInt64, total: UInt64, days: Int) {
     Terminal.heading(days == 1 ? "Who wrote, last 24 hours" : "Who wrote, last \(days) days")
-    if apps.isEmpty { Terminal.line("No app activity is saved for this period."); return }
+    if apps.isEmpty && swap == 0 { Terminal.line("No app activity is saved for this period."); return }
     writers(apps, swap: swap, total: total, limit: 20)
+    guard let first = apps.first else { return }
     print()
-    Terminal.line("Helpers count towards the app that started them. Next  writewake apps \"\(apps[0].name)\"")
+    Terminal.line("Helpers count towards the app that started them. Next  writewake apps \"\(first.name)\"")
 }
 
 func appPage(_ insights: Insights, _ app: AppUsage) {

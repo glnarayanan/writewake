@@ -159,6 +159,8 @@ public struct WindowActivity: Codable {
     public let swapBytes: UInt64
     /// Everything macOS attributed to a source, on any disk. Nil when unavailable.
     public let attributedBytes: UInt64?
+    /// Only mixed batches need per-point exceptions to the aggregate availability.
+    let missingAttribution: [Int]?
     public let sources: [Source]
 
     public init?(_ frames: [NativeFrame], start: Date) {
@@ -176,6 +178,8 @@ public struct WindowActivity: Codable {
         swapBytes = frames.compactMap(\.swapOutPages).reduce(0, +) * page
         let attributed = frames.compactMap(\.attributedWriteBytes)
         attributedBytes = attributed.isEmpty ? nil : attributed.reduce(0, +)
+        missingAttribution = attributed.isEmpty || attributed.count == frames.count ? nil
+            : frames.indices.filter { frames[$0].attributedWriteBytes == nil }
         sources = ActivitySource.merged(frames.flatMap { $0.sources ?? [] }).prefix(12).map { total in
             Source(name: total.name, kind: total.kind, bundle: total.bundle, writtenBytes: total.writtenBytes,
                    series: frames.map { frame in

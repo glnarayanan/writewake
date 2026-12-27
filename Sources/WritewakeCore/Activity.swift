@@ -5,15 +5,13 @@ struct Slice {
     let start: Date
     let end: Date
     /// Nil when the Mac restarted inside the stretch, so awake time is unknown.
-    let awake: Double?
+    var awake: Double?
     var bytes: UInt64
     var swap: UInt64?
     let slept: Bool
-    /// The next reading came later than planned. Hourly summaries of old readings are not gaps.
-    var gap = true
-
-    /// Longer than two missed polls while awake, or across a restart: timing inside is unknown.
-    var unmonitored: Bool { awake.map { gap && $0 > 900 } ?? true }
+    /// More than two missed polls while awake, or a restart. Deducting shared
+    /// host time cannot turn a gap into a timed measurement.
+    let unmonitored: Bool
     /// True when all of the writes certainly happened after `date`.
     func dated(from date: Date) -> Bool { anchor >= date && (!unmonitored || start >= date) }
     /// Writes in a stretch that includes sleep happened while awake, normally after the wake.
@@ -66,26 +64,90 @@ enum ActivityBuilder {
     static let mergeSeconds = 900.0
 
     static func slices(_ samples: [StorageSample], windows: [NativeWindow]) -> [Slice] {
-        let devices = Dictionary(grouping: samples) { $0.machine + $0.device }
-        // The drive seen most recently leads. Writes to other internal drives join its stretches.
-        let ordered = devices.values.sorted { ($0.last?.time ?? .distantPast) > ($1.last?.time ?? .distantPast) }
-        var result: [Slice] = []
-        for (index, rows) in ordered.enumerated() {
+        struct Reading {
+            var first, last: Int
+            var bytes: UInt64
+            var slept: Bool
+        }
+        var measured: [Reading] = [], gaps: [Reading] = []
+        for indices in Dictionary(grouping: samples.indices, by: { samples[$0].machine + samples[$0].device }).values {
             var chain = SMARTWriteChain()
-            for row in rows {
-                guard let interval = chain.observe(row), interval.end > interval.start,
+            var anchor: Int?
+            for index in indices {
+                let row = samples[index]
+                let interval = chain.observe(row)
+                guard row.source == "live", row.hasWriteUnits else { continue }
+                defer { anchor = index }
+                guard let anchor, let interval, interval.end > interval.start,
                       let bytes = interval.writeBytes.flatMap(UInt64.init) else { continue }
-                let slice = Slice(start: interval.start, end: interval.end, awake: interval.awakeSeconds, bytes: bytes,
-                                  swap: interval.swapOutPages.map { $0 * (row.system?.pageSize ?? 16_384) },
-                                  slept: interval.flags.contains("sleep gap"),
-                                  gap: interval.flags.contains("sampling gap or unknown elapsed time"))
-                if index == 0 { result.append(slice) }
-                else if let match = result.firstIndex(where: { $0.start <= slice.anchor && slice.anchor <= $0.end }) {
-                    result[match].bytes += bytes
+                let reading = Reading(first: anchor, last: index, bytes: bytes, slept: interval.flags.contains("sleep gap"))
+                if let awake = interval.awakeSeconds, awake <= 900 || !interval.flags.contains("sampling gap or unknown elapsed time") {
+                    measured.append(reading)
+                } else {
+                    gaps.append(reading)
                 }
             }
         }
-        result.sort { $0.start < $1.start }
+        func merged(_ readings: [Reading]) -> [Reading] {
+            var result: [Reading] = []
+            let ordered = readings.sorted {
+                let a = samples[$0.first], b = samples[$1.first]
+                return (a.time, a.device) < (b.time, b.device)
+            }
+            for var reading in ordered {
+                let start = samples[reading.first], end = samples[reading.last]
+                if let prior = result.last, samples[prior.last].machine == start.machine,
+                   samples[prior.last].device != start.device, samples[prior.last].time > start.time {
+                    let boundary = samples[prior.last].time
+                    // Treat overlap as poll skew only when it covers less than
+                    // half of each interval. Never shorten a concurrent longer read.
+                    let overlap = boundary.timeIntervalSince(start.time)
+                    if overlap < start.time.timeIntervalSince(samples[prior.first].time),
+                       overlap < end.time.timeIntervalSince(boundary) {
+                        reading.first = prior.last
+                    } else {
+                        result.removeLast()
+                        reading.first = prior.first
+                        if boundary > end.time { reading.last = prior.last }
+                        reading.bytes += prior.bytes
+                        reading.slept = reading.slept || prior.slept
+                    }
+                }
+                result.append(reading)
+            }
+            return result
+        }
+        func slice(_ reading: Reading, gap: Bool) -> Slice {
+            let first = samples[reading.first], last = samples[reading.last]
+            let awake = Interval.awakeDelta(first, last)
+            return Slice(start: first.time, end: last.time, awake: awake, bytes: reading.bytes,
+                         swap: Interval.swapDelta(first, last).map { $0 * (last.system?.pageSize ?? 16_384) },
+                         slept: reading.slept, unmonitored: gap || awake == nil)
+        }
+        // A gap keeps its own bytes and original date range. Give shared host
+        // counters to the measured drive wherever their coverage overlaps.
+        let polls = merged(measured)
+        var result = polls.map { slice($0, gap: false) }
+        var next = 0
+        for gap in merged(gaps) {
+            var loose = slice(gap, gap: true)
+            while next < polls.count && samples[polls[next].last].time <= loose.start { next += 1 }
+            for poll in polls[next...] {
+                let first = samples[poll.first], last = samples[poll.last]
+                if first.time >= loose.end { break }
+                guard first.machine == samples[gap.first].machine else { continue }
+                let from = first.time < loose.start ? samples[gap.first] : first
+                let to = last.time > loose.end ? samples[gap.last] : last
+                if let awake = loose.awake, let shared = Interval.awakeDelta(from, to) {
+                    loose.awake = max(0, awake - shared)
+                }
+                if let swap = loose.swap, let pages = Interval.swapDelta(from, to) {
+                    loose.swap = swap - min(swap, pages * (to.system?.pageSize ?? 16_384))
+                }
+            }
+            result.append(loose)
+        }
+        if !gaps.isEmpty { result.sort { $0.start < $1.start } }
         // The driver counter covers what the SSD counter has not yet, or cannot without smartctl.
         var extra: [Slice] = []
         var cursor = 0
@@ -106,11 +168,12 @@ enum ActivityBuilder {
                 if let current = open, !slept, end.timeIntervalSince(current.start) <= 300 {
                     open = Slice(start: current.start, end: end, awake: (current.awake ?? 0) + awake,
                                  bytes: current.bytes + kilobytes * 1000,
-                                 swap: (current.swap ?? 0) + (activity.swap[index] ?? 0) * 1000, slept: current.slept)
+                                 swap: (current.swap ?? 0) + (activity.swap[index] ?? 0) * 1000, slept: current.slept,
+                                 unmonitored: (current.awake ?? 0) + awake > 900)
                 } else {
                     close()
                     open = Slice(start: start, end: end, awake: awake, bytes: kilobytes * 1000,
-                                 swap: activity.swap[index].map { $0 * 1000 }, slept: slept)
+                                 swap: activity.swap[index].map { $0 * 1000 }, slept: slept, unmonitored: awake > 900)
                 }
             }
             close()
@@ -139,9 +202,11 @@ enum ActivityBuilder {
     }
 
     /// Runs of busy slices, joined across short pauses.
-    static func runs(_ slices: [Slice]) -> [ArraySlice<Slice>] {
+    static func runs(_ readings: [Slice]) -> [ArraySlice<Slice>] {
+        // A gap on another drive can start between two hot readings in a single event.
+        let slices = readings.filter { !$0.unmonitored }
         func hot(_ slice: Slice) -> Bool {
-            guard !slice.unmonitored, let rate = slice.bytesPerHour, rate >= hotBytesPerHour else { return false }
+            guard let rate = slice.bytesPerHour, rate >= hotBytesPerHour else { return false }
             // Seconds of awake time make any rate look high, so ask for real volume.
             return slice.bytes >= ((slice.awake ?? 0) < 120 ? 1_000_000_000 : hotBytes)
         }

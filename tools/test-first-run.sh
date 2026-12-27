@@ -58,18 +58,31 @@ query devices --json > "$work/disks"
 query devices --json > "$work/repeated"
 perl -MJSON::PP -e '
     sub readjson { open my $f, "<", shift or die; local $/; decode_json(<$f>) }
-    sub ids { join ",",sort map { $_->{id} // () } @{$_[0]} }
+    sub identities {
+        my %by_name = map { $_->{bsdName} => $_->{id} } @{$_[0]};
+        return JSON::PP->new->canonical->encode(\%by_name);
+    }
     my ($first,$doc,$a,$b) = map { readjson($_) } @ARGV;
     die unless $first->{smartctlFound} && $first->{historyStatus} eq "absent";
     die if grep { exists $_->{id} } @{$first->{devices}};
     die unless $doc->{sqliteIntegrity} && !exists $doc->{historyStatus};
-    die unless ids($a) eq ids($b) && ids($a) eq ids($doc->{devices});
+    die "SSD identities changed between queries\n" unless identities($a) eq identities($b)
+        && identities($a) eq identities($doc->{devices});
     for my $result ($first,$doc) {
         die if grep { $_->{model} ne "Synthetic SSD" || $_->{exitStatus} != 4 } values %{$result->{smart}};
     }
-    for my $disk (@$a) {
-        next unless $disk->{internalDrive} && $disk->{solidState} && defined $disk->{id};
+    my @internal = grep { $_->{internalDrive} && $_->{solidState} } @$a;
+    my @eligible = grep { length($_->{id}) } @internal;
+    if ($ENV{WRITEWAKE_REQUIRE_SSD} eq "1") {
+        my %ids = map { $_->{id} => 1 } @eligible;
+        die "expected a distinct stable ID for every internal SSD\n" unless @internal && keys(%ids) == @internal;
+    }
+    for my $disk (@eligible) {
         die "missing fixture reading" unless $first->{smart}{$disk->{bsdName}} && $doc->{smart}{$disk->{bsdName}};
+    }
+    if (!@eligible) {
+        print "SKIP positive identity and SMART checks (no eligible device)\n";
+        exit 0;
     }
     print "PASS stable IDs ",scalar(grep { defined $_->{id} } @$a),
         ", synthetic SMART readings ", scalar(keys %{$doc->{smart}}),"\n";

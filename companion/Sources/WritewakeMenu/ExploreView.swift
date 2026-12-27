@@ -66,8 +66,8 @@ struct ExploreView: View {
         case .ready(let page):
             switch navigator.place {
             case .period(let period): InvestigationView(store: store, navigator: navigator, period: period).navigationTitle("What happened")
-            case .app(let name): AppView(store: store, navigator: navigator, name: name).navigationTitle(name)
-            case .days, nil: DaysView(page: page, navigator: navigator).navigationTitle("Days")
+            case .app(let name): AppView(store: store, navigator: navigator, name: name).id(name).navigationTitle(name)
+            case .days, nil: DaysView(store: store, page: page, navigator: navigator).navigationTitle("Days")
             }
         }
     }
@@ -140,6 +140,7 @@ private struct PeriodPicker: View {
 }
 
 private struct DaysView: View {
+    let store: Store
     let page: Page
     let navigator: Navigator
 
@@ -152,7 +153,7 @@ private struct DaysView: View {
                 Text(summary).font(.title3).foregroundStyle(Style.muted).fixedSize(horizontal: false, vertical: true)
             }
         } content: {
-                MonitorNotice(monitor: page.overview.monitor)
+                MonitorNotice(store: store, monitor: page.overview.monitor)
                 if !page.days.isEmpty {
                     DayChart(days: DayBytes.span(page.days.map { DayBytes(day: $0.day, bytes: $0.writtenBytes) }, until: page.overview.asOf),
                              usual: page.overview.usualDayBytes, height: 170, open: open)
@@ -204,26 +205,28 @@ private struct HealthDetails: View {
     }
 }
 
-private struct AppView: View {
+struct AppView: View {
     let store: Store
     let navigator: Navigator
     let name: String
-    @State private var page: AppPage?
-    @State private var loaded = false
+    @State private var result: Result<AppPage?, Error>?
 
     var body: some View {
         Group {
-            if let page { content(page) }
-            else if loaded { ContentUnavailableView("No recorded writes", systemImage: "app.dashed") }
-            else { ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity) }
+            switch result {
+            case nil: ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .success(let page?): content(page)
+            case .success(nil): ContentUnavailableView("No recorded writes", systemImage: "app.dashed")
+            case .failure(let error): FailedView(message: error.localizedDescription) { store.refresh(force: true) }
+            }
         }
-        .task(id: name) {
-            loaded = false
-            page = nil
-            let answer = await store.app(name)
-            guard !Task.isCancelled else { return }
-            page = answer
-            loaded = true
+        .task(id: store.refreshed) {
+            do {
+                let answer = try await store.app(name)
+                if !Task.isCancelled { result = .success(answer) }
+            } catch {
+                if !Task.isCancelled { result = .failure(error) }
+            }
         }
     }
 
@@ -239,7 +242,7 @@ private struct AppView: View {
                 }
         } content: {
                 if let note = page.usage.note { Text(note) }
-                DayChart(days: DayBytes.span(page.days, until: Date()), usual: page.usage.typicalDayBytes, tint: Style.first, height: 160,
+                DayChart(days: DayBytes.span(page.days, until: Date()), usual: page.usage.typicalDayBytes, height: 160,
                          title: "Written each day") { navigator.place = .period(.day($0)) }
                 if !page.events.isEmpty {
                     LabeledSection(title: "Busy periods it led") {

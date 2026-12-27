@@ -183,7 +183,6 @@ private func frame(at time: Double, boot: String? = "synthetic-boot",
     let data = try PropertyListSerialization.data(fromPropertyList: input, format: .xml, options: 0)
     let mapping = try APFS.mapping(data)
     #expect(mapping == ["disk4": Set(["disk33", "disk33s2"]), "disk12": Set(["disk33", "disk33s2"])])
-    #expect(mapping["disk33"] == nil)
 }
 
 @Test func historicalProcessReportingDoesNotMergeIdentitiesAcrossBoots() throws {

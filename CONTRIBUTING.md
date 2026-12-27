@@ -18,6 +18,8 @@ tools/test-cli.sh "$(swift build -c release --show-bin-path)/writewake"
 
 Run `bash tools/ci-local.sh` on an Apple silicon Mac before every merge to main and every tag. It runs the Swift tests, the release build, shell syntax checks, the CLI and first-run checks, and the standalone archive checks. It prints the commit and toolchain, and lists each skipped check. Set `WRITEWAKE_PREVIOUS=PATH/writewake` to add the upgrade test, and `WRITEWAKE_RESOURCE_TEST=1` to add the resource replay. Set `WRITEWAKE_VERSION` to package a different version. Paste the final summary into the pull request.
 
+The CLI checks enumerate native devices with an isolated PATH and synthetic histories. The optional live attribution check writes an 8 MB temporary file and samples process counters. Run it separately with `WRITEWAKE_LIVE_SOURCES=1 swift test --filter liveSourcesFollowARealWrite`. Opting in requires working attribution counters and at least one named writer. Set `WRITEWAKE_REQUIRE_SSD=1` for the gate or first-run check on hosts with internal SSDs. This requires a distinct, stable ID for every internal SSD. The resource replay models steady batches. It does not measure service startup, wake, urgent commits or shutdown.
+
 GitHub macOS runners are not always available, so this local run is the gate. Do not attach a self-hosted runner to this public repository.
 
 ### Local archive checks

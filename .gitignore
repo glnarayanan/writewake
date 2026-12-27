@@ -63,6 +63,7 @@
 !/tools/build-companion.sh
 !/tools/ci-local.sh
 !/tools/test-cli.sh
+!/tools/test-coalition.sh
 !/tools/test-first-run.sh
 !/tools/test-standalone.sh
 !/tools/package-local.sh

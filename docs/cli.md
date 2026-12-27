@@ -51,6 +51,7 @@ Until the first explicit collection or import creates state, both commands omit 
 
 The reader uses READONLY, NOFOLLOW and query_only. For active schema 6 WAL databases it requires both private sidecars. SQLite may coordinate locks through the shared-memory index. Avoid removing any database component. A hot journal can require recovery by a trusted writer. Never delete a sidecar to force a read. File checks, locks, temporary sort files, metadata access and concurrent collector writes preclude a general filesystem immutability guarantee. Use a consistent private SQLite backup for an audit.
 
+- For `investigate --from`, an end time without a date means the next occurrence of that clock time after the start, on the same day or the following day. Both `HH:mm` and `HH:mm:ss` work. Give both dates to specify a longer span.
 - Human-readable times are local. Add `--utc` for UTC. JSON always uses epoch milliseconds. Byte units are decimal. A GB/h figure expresses a rate over a measured interval. It is not a prediction. SMART percentage used is device-reported wear.
 - The detailed overview uses a rolling 24-hour window. Samples outside it can still supply an inactive device's last stored reading. An imported-only device shows a checkpoint. Stale means stored wall-clock age reached three expected periods, using a five-minute period when absent. Pilot health independently evaluates awake time. The two states can differ after sleep.
 - A partial reading may include usable fields, even with SMART exit status 4. Missing fields remain unavailable. Missing write counters are counted separately from the latest status. Qualified rates exclude flagged intervals. Cumulative totals can include sleep gaps. Short collection interruptions can still qualify. Missing SMART write counters interrupt rate eligibility.
@@ -97,9 +98,9 @@ Use --json where shown by help. Standard output contains the requested JSON valu
 
 | New output | Shape |
 | --- | --- |
-| `summary --json` | Object with version 1: asOf, monitor, health, last24HoursBytes, todayBytes, usualByNowBytes, usualDayBytes, level, verdict, days, apps, explainedShare, includesOtherDisks, undatedBytes, undatedSince, swapBytes and events. |
+| `summary --json` | Object with version 1: asOf, monitor, health, last24HoursBytes, todayBytes, usualByNowBytes, usualDayBytes, level, verdict, days, apps, optional hiddenWriterBytes (total beyond the first twelve apps), explainedShare, includesOtherDisks, undatedBytes, undatedSince, swapBytes and events. |
 | `events --json` | Array of busy periods: id, start, end, awakeSeconds, writtenBytes, swapBytes, topSources, afterWake and ongoing. |
-| `investigate --json` | Object with version 1: headline, summary, contributors, timeline, findings, similar, nextSteps and coverage. Findings carry topic, text, basis and confidence. |
+| `investigate --json` | Object with version 1: headline, summary, contributors, timeline, findings, similar, nextSteps and coverage. Timeline points can include `containsOverage` when app and swap bytes exceed SSD writes before grouping or truncation. Findings carry topic, text, basis and confidence. |
 | `apps --json` | Array: name, kind, category, writtenBytes, typicalDayBytes, daysSeen, firstSeen and lastSeen. |
 | `--json` or `overview --json` | Object with asOf, since, monitoring, devices and recentAnomalies. Optional writers, lastNative and coverage reuse existing models. Each device includes machine, device, source, freshness, quality, attempts, missingWriteCounters, intervalCount and qualifiedCount. Optional fields include firstAttempt, sampleTime, smart, issue, lifetimeHostWriteBytes, observedHostWriteBytes, qualifiedPeakBytesPerSecond and latestInterval. |
 | `doctor --json` | Without history, historyStatus is "absent" and sqliteIntegrity is omitted because no check ran. Existing histories retain the boolean sqliteIntegrity field and omit historyStatus. |

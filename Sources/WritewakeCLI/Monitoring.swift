@@ -397,14 +397,29 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
         nextNative = nextTick(after: start, seconds: cadence, now: clock.now)
         iterations += 1
     }
-    if !pending.isEmpty || !buffered.isEmpty || !followups.isEmpty {
-        do {
+    if let lastFrame = pending.last {
+        try flushFinalBatch(pilot, lastFrame: lastFrame, smart: latestPollComplete ?? false, replaced: replaced) {
             try commit(buffered)
-            if let pilot { pilot.health.persisted(native: true, smart: latestPollComplete ?? false, now: pilot.now) }
-        } catch { log(error) }
+        }
     }
     try pilot?.finish()
     return (iterations, peakMilliseconds, peakCPUPercent, replaced)
+}
+
+func flushFinalBatch(_ pilot: PilotSession?, lastFrame: NativeFrame, smart: Bool, replaced: Bool,
+                     commit: () throws -> Void) throws {
+    do {
+        try commit()
+        if let pilot {
+            pilot.health.persisted(native: lastFrame.issue == nil, smart: smart, now: pilot.now)
+        }
+    } catch {
+        pilot?.health.persistenceFailed(error.localizedDescription)
+        try pilot?.finish()
+        // A replaced Homebrew executable must still exit 75 to start its successor.
+        guard replaced else { throw error }
+        FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+    }
 }
 
 /// If the Mac slept during an iteration, start a fresh cadence instead of sampling twice in a row.

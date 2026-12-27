@@ -87,9 +87,8 @@ public struct TraceRun: Codable {
         switch status {
         case "cancelled": outcome = "cancelled"
         case "timed-out": outcome = "timed-out"
-        case "input-limit", "pipe-failed": outcome = measuredEvents > 0 ? "partial" : "collection-failure"
+        case "input-limit", "pipe-failed", "drained-after-exit": outcome = measuredEvents > 0 ? "partial" : "collection-failure"
         case "trace-failed": outcome = execution
-        case "drained-after-exit": outcome = measuredEvents > 0 ? "partial" : "collection-failure"
         default:
             if parsing == "unsupported-format" || parsing == "parsing-failure" { outcome = parsing }
             else if summary.relevantLines == 0 {

@@ -1,7 +1,5 @@
 #if DEBUG
 import AppKit
-import SwiftUI
-import WritewakeCore
 
 /// Drives the real panel and windows, and saves what macOS draws for them. Debug builds only.
 @MainActor
