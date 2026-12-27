@@ -59,11 +59,6 @@ struct InvestigationPage: View {
         let name: String, bytes: UInt64, detail: String, note: String?, icon: SourceIcon?, tint: Color
     }
 
-    static func unmatchedShare(missing: UInt64, total: UInt64) -> Double? {
-        guard total > 0, Double(missing) >= 0.02 * Double(total) else { return nil }
-        return Double(missing) / Double(total)
-    }
-
     private var entries: [Entry] {
         let palette = Palette(result)
         var rows = result.contributors.enumerated().filter { $0.offset < 3 || $0.element.writtenBytes >= (result.writtenBytes ?? 0) / 100 }.map { _, item in
@@ -78,7 +73,7 @@ struct InvestigationPage: View {
                               tint: Style.swap))
         }
         rows.sort { $0.bytes > $1.bytes }
-        if let missing = result.unexplainedBytes, let total = result.writtenBytes, let share = Self.unmatchedShare(missing: missing, total: total) {
+        if let missing = result.unexplainedBytes, let total = result.writtenBytes, let share = Investigation.unmatchedShare(missing: missing, total: total) {
             rows.append(Entry(name: "Not matched to an app", bytes: missing, detail: Readable.percent(share), note: nil,
                               icon: SourceIcon(bundle: nil, category: .other, kind: .system), tint: Style.rest))
         }

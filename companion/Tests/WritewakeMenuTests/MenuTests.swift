@@ -123,12 +123,6 @@ private func page(events: [ActivityEvent], state: MonitorStatus.State = .running
     #expect(Headline.styled("No writes yet", emphasis: nil, size: 20).runs.count == 1)
 }
 
-@MainActor @Test func anIdleSSDHasNoUnmatchedPercentage() {
-    #expect(InvestigationPage.unmatchedShare(missing: 0, total: 0) == nil)
-    #expect(InvestigationPage.unmatchedShare(missing: 1, total: 100) == nil)
-    #expect(InvestigationPage.unmatchedShare(missing: 2, total: 100) == 0.02)
-}
-
 @MainActor private func settle(_ store: Store, after previous: Date? = nil) async throws {
     let deadline = ContinuousClock.now + .seconds(5)
     while store.refreshed == previous && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }

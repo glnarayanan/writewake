@@ -161,8 +161,8 @@ func investigationPage(_ result: Investigation, _ insights: Insights) {
         // Leave out traces once the leading writers are listed.
         let floor = (result.writtenBytes ?? 0) / 100
         for entry in rows.prefix(8).enumerated().filter({ $0.offset < 3 || $0.element.1 >= floor }).map(\.element) { row(entry.0, Readable.bytes(entry.1), bar: bar(entry.1, of: largest), entry.2) }
-        if let missing = result.unexplainedBytes, let total = result.writtenBytes, total > 0, Double(missing) >= 0.02 * Double(total) {
-            row("Not matched to an app", Readable.bytes(missing), bar: bar(missing, of: largest), Readable.percent(Double(missing) / Double(total)))
+        if let missing = result.unexplainedBytes, let total = result.writtenBytes, let share = Investigation.unmatchedShare(missing: missing, total: total) {
+            row("Not matched to an app", Readable.bytes(missing), bar: bar(missing, of: largest), Readable.percent(share))
         }
     }
 

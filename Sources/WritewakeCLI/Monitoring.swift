@@ -397,8 +397,8 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
         nextNative = nextTick(after: start, seconds: cadence, now: clock.now)
         iterations += 1
     }
-    if !pending.isEmpty || !buffered.isEmpty || !followups.isEmpty {
-        try flushFinalBatch(pilot, lastFrame: pending.last, smart: latestPollComplete ?? false, replaced: replaced) {
+    if let lastFrame = pending.last {
+        try flushFinalBatch(pilot, lastFrame: lastFrame, smart: latestPollComplete ?? false, replaced: replaced) {
             try commit(buffered)
         }
     }
@@ -406,12 +406,12 @@ func watch(_ history: History, state: URL, cadence: Int, smartCadence: Int, hist
     return (iterations, peakMilliseconds, peakCPUPercent, replaced)
 }
 
-func flushFinalBatch(_ pilot: PilotSession?, lastFrame: NativeFrame?, smart: Bool, replaced: Bool,
+func flushFinalBatch(_ pilot: PilotSession?, lastFrame: NativeFrame, smart: Bool, replaced: Bool,
                      commit: () throws -> Void) throws {
     do {
         try commit()
         if let pilot {
-            pilot.health.persisted(native: lastFrame != nil && lastFrame?.issue == nil, smart: smart, now: pilot.now)
+            pilot.health.persisted(native: lastFrame.issue == nil, smart: smart, now: pilot.now)
         }
     } catch {
         pilot?.health.persistenceFailed(error.localizedDescription)

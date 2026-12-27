@@ -4,6 +4,12 @@ import Foundation
 public struct Investigation: Codable, Sendable {
     public enum Confidence: String, Codable, Sendable { case high, medium, low }
 
+    /// Show the unmatched share only when it reaches two percent of measured writes.
+    public static func unmatchedShare(missing: UInt64, total: UInt64) -> Double? {
+        guard total > 0, Double(missing) >= 0.02 * Double(total) else { return nil }
+        return Double(missing) / Double(total)
+    }
+
     public struct Contributor: Codable, Sendable, Identifiable {
         public var id: String { name }
         public let name: String

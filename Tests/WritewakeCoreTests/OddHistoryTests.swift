@@ -2,6 +2,12 @@ import Foundation
 import Testing
 @testable import WritewakeCore
 
+@Test func anIdleSSDHasNoUnmatchedPercentage() {
+    #expect(Investigation.unmatchedShare(missing: 0, total: 0) == nil)
+    #expect(Investigation.unmatchedShare(missing: 1, total: 100) == nil)
+    #expect(Investigation.unmatchedShare(missing: 2, total: 100) == 0.02)
+}
+
 /// Histories with clock changes, missing days, old summaries and other disks.
 @Test func batchThatEndsBeforeItStartsIsIgnored() throws {
     let lab = try Lab()

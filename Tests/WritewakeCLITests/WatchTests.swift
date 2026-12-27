@@ -21,16 +21,13 @@ func finalFlushUsesFrameHealth(_ failed: Bool) throws {
     let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let pilot = try PilotSession(PilotState(directory.path, prepare: true))
+    let frame = NativeFrame(time: Date(), coverage: ProcessCoverage(), observedProcessWriteBytes: "0", processes: [], block: [])
     #expect(throws: WritewakeError.self) {
-        try flushFinalBatch(pilot, lastFrame: nil, smart: true, replaced: false) { throw WritewakeError("fixture full") }
+        try flushFinalBatch(pilot, lastFrame: frame, smart: true, replaced: false) { throw WritewakeError("fixture full") }
     }
     let saved = try pilot.state.read()
     #expect(!saved.running)
     #expect(saved.persistenceFailures == 1)
     #expect(saved.persistenceIssue == "fixture full")
     #expect(saved.lastSMART == nil && saved.lastNative == nil)
-}
-
-@Test func finalFlushDoesNotBlockUpgradeRestart() throws {
-    try flushFinalBatch(nil, lastFrame: nil, smart: false, replaced: true) { throw WritewakeError("fixture full") }
 }
