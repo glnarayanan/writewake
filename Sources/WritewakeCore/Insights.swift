@@ -54,14 +54,9 @@ public struct Overview: Codable, Sendable {
     public let days: [DayUsage]
     public let apps: [AppUsage]
     // Keep the version 1 summary payload capped at twelve writers.
-    var hiddenWriterBytes: UInt64 = 0
+    var hiddenWriterBytes: UInt64?
     public var allWriterBytes: UInt64 {
-        apps.reduce(swapBytes + hiddenWriterBytes) { $0 + $1.writtenBytes }
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case version, asOf, monitor, health, last24HoursBytes, todayBytes, usualByNowBytes, usualDayBytes
-        case level, verdict, days, apps, explainedShare, includesOtherDisks, undatedBytes, undatedSince, swapBytes, events
+        apps.reduce(swapBytes + (hiddenWriterBytes ?? 0)) { $0 + $1.writtenBytes }
     }
 
     /// Share of the last 24 hours that all known apps, services and swap account for.
@@ -463,7 +458,7 @@ public final class Insights {
                         last24HoursBytes: slices.isEmpty ? nil : last24, todayBytes: slices.isEmpty ? nil : written,
                         usualByNowBytes: byNow.map { UInt64($0.median) }, usualDayBytes: usualDay.map { UInt64($0.median) },
                         level: level, verdict: verdict, days: Array(days.suffix(14)), apps: Array(apps.prefix(12)),
-                        hiddenWriterBytes: apps.dropFirst(12).reduce(0) { $0 + $1.writtenBytes },
+                        hiddenWriterBytes: apps.count > 12 ? apps.dropFirst(12).reduce(0) { $0 + $1.writtenBytes } : nil,
                         explainedShare: last24 == 0 || apps.isEmpty || spills ? nil : min(1, Double(explained) / Double(last24)),
                         includesOtherDisks: spills, undatedBytes: undated.isEmpty ? nil : undated.reduce(0) { $0 + $1.bytes },
                         undatedSince: undated.first?.start,

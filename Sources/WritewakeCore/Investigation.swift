@@ -31,7 +31,15 @@ public struct Investigation: Codable, Sendable {
         /// The Mac was asleep for part of this stretch.
         public let slept: Bool
 
-        init(start: Date, end: Date, awakeSeconds: Double, writtenBytes: UInt64, swapBytes: UInt64, sources: [Named], slept: Bool) {
+        // Preserve overages that averaging or the four-source display limit would hide.
+        private let containsOverage: Bool?
+        public var exceedsSSD: Bool {
+            containsOverage == true || sources.reduce(UInt128(swapBytes)) { $0 + UInt128($1.writtenBytes) } > writtenBytes
+        }
+
+        init(start: Date, end: Date, awakeSeconds: Double, writtenBytes: UInt64, swapBytes: UInt64, sources: [Named],
+             slept: Bool, containsOverage: Bool = false) {
+            self.containsOverage = containsOverage ? true : nil
             (self.start, self.end, self.awakeSeconds, self.writtenBytes) = (start, end, awakeSeconds, writtenBytes)
             (self.swapBytes, self.sources, self.slept) = (swapBytes, sources, slept)
         }
@@ -63,7 +71,7 @@ public struct Investigation: Codable, Sendable {
             return Point(start: first, end: first.addingTimeInterval(seconds), awakeSeconds: points.reduce(0) { $0 + $1.awakeSeconds },
                          writtenBytes: points.reduce(0) { $0 + $1.writtenBytes }, swapBytes: points.reduce(0) { $0 + $1.swapBytes },
                          sources: sources.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.map { Named(name: $0.key, writtenBytes: $0.value) },
-                         slept: points.contains(where: \.slept))
+                         slept: points.contains(where: \.slept), containsOverage: points.contains(where: \.exceedsSSD))
         }
     }
 
@@ -431,20 +439,31 @@ extension Insights {
 
     /// Fine points where they exist, and the measured stretch for the time they leave out.
     private func timeline(points: [Point], slices: [Slice]) -> [Investigation.Point] {
-        func output(_ point: Point) -> Investigation.Point {
-            .init(start: point.slept ? max(point.start, point.end.addingTimeInterval(-point.awake)) : point.start, end: point.end,
-                  awakeSeconds: point.awake, writtenBytes: point.bytes, swapBytes: point.swap ?? 0,
-                  sources: Self.separatingSwap(point.rows, swap: point.swap ?? 0).prefix(4).map { .init(name: $0.title, writtenBytes: $0.bytes) },
-                  slept: point.slept)
+        func output(_ point: Point, bytes: UInt64) -> Investigation.Point {
+            let rows = Self.separatingSwap(point.rows, swap: point.swap ?? 0)
+            let named = rows.reduce(UInt128(point.swap ?? 0)) { $0 + UInt128($1.bytes) }
+            return .init(start: point.slept ? max(point.start, point.end.addingTimeInterval(-point.awake)) : point.start, end: point.end,
+                  awakeSeconds: point.awake, writtenBytes: bytes, swapBytes: point.swap ?? 0,
+                  sources: rows.prefix(4).map { .init(name: $0.title, writtenBytes: $0.bytes) },
+                  slept: point.slept, containsOverage: named > point.bytes)
         }
-        guard !slices.isEmpty else { return points.map(output) }
+        guard !slices.isEmpty else { return points.map { output($0, bytes: $0.bytes) } }
         var result: [Investigation.Point] = []
         for slice in slices {
             let inside = points.filter { $0.middle >= slice.start && $0.middle < slice.end }
-            // Only substitute detail that accounts for the same bytes as the whole reading.
+            // SMART counts 512 KB units and each driver point drops sub-kB bytes.
+            // Scale cumulative boundaries to preserve both the shape and the exact total.
+            let total = inside.reduce(UInt64(0)) { $0 + $1.bytes }
+            let difference = max(total, slice.bytes) - min(total, slice.bytes)
             if !inside.isEmpty, slice.awake.map({ inside.reduce(0) { $0 + $1.awake } >= 0.8 * $0 }) == true,
-               inside.reduce(0, { $0 + $1.bytes }) == slice.bytes {
-                result += inside.map(output)
+               difference == 0 || (total > 0 && slice.bytes > 0 && difference <= 512_000 + UInt64(inside.count) * 999) {
+                var cumulative: UInt64 = 0, assigned: UInt64 = 0
+                for point in inside {
+                    cumulative += point.bytes
+                    let boundary = total == slice.bytes ? cumulative : UInt64(UInt128(cumulative) * UInt128(slice.bytes) / UInt128(total))
+                    result.append(output(point, bytes: boundary - assigned))
+                    assigned = boundary
+                }
             } else {
                 result.append(.init(start: slice.activeStart, end: slice.end, awakeSeconds: slice.awake ?? 0, writtenBytes: slice.bytes,
                                     swapBytes: slice.swap ?? 0, sources: [], slept: slice.slept))
@@ -464,7 +483,7 @@ extension Insights {
             return .init(start: rows.first!.start, end: rows.last!.end, awakeSeconds: rows.reduce(0) { $0 + $1.awakeSeconds },
                          writtenBytes: rows.reduce(0) { $0 + $1.writtenBytes }, swapBytes: rows.reduce(0) { $0 + $1.swapBytes },
                          sources: sources.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.prefix(4).map { .init(name: $0.key, writtenBytes: $0.value) },
-                         slept: rows.contains(where: \.slept))
+                         slept: rows.contains(where: \.slept), containsOverage: rows.contains(where: \.exceedsSSD))
         }
     }
 

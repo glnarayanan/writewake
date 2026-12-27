@@ -67,11 +67,12 @@ perl -MJSON::PP -e '
     for my $result ($first,$doc) {
         die if grep { $_->{model} ne "Synthetic SSD" || $_->{exitStatus} != 4 } values %{$result->{smart}};
     }
-    for my $disk (@$a) {
-        next unless $disk->{internalDrive} && $disk->{solidState} && defined $disk->{id};
+    my @eligible = grep { $_->{internalDrive} && $_->{solidState} && length($_->{id}) } @$a;
+    for my $disk (@eligible) {
         die "missing fixture reading" unless $first->{smart}{$disk->{bsdName}} && $doc->{smart}{$disk->{bsdName}};
     }
-    if (!keys %{$doc->{smart}} || !length(ids($a))) {
+    if (!@eligible) {
+        die "expected an internal SSD with a stable ID\n" if $ENV{WRITEWAKE_REQUIRE_SSD} eq "1";
         print "SKIP positive identity and SMART checks (no eligible device)\n";
         exit 0;
     }

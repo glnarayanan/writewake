@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import WritewakeCore
 @testable import WritewakeMenu
@@ -26,11 +27,11 @@ private func event(_ id: String, end: Date, ongoing: Bool = false) -> ActivityEv
 }
 
 private func page(events: [ActivityEvent], state: MonitorStatus.State = .running, health: SSDHealth.Level = .good, now: Date,
-                  swap: UInt64 = 0, total: UInt64? = nil, apps: [AppUsage] = []) -> Page {
+                  today: UInt64? = nil, swap: UInt64 = 0, total: UInt64? = nil, apps: [AppUsage] = []) -> Page {
     let monitor = MonitorStatus(state: state, lastSaved: now, awakeSecondsSinceSave: 0, problem: nil)
     let condition = SSDHealth(level: health, headline: "", reasons: health == .good ? [] : ["The SSD reports a warning."], model: nil,
                               checked: now, lifetimeWrittenBytes: nil, percentageUsed: nil, temperature: nil, averageDailyBytes: nil, yearsToRepeatLifetime: nil)
-    let overview = Overview(asOf: now, monitor: monitor, health: condition, last24HoursBytes: total, todayBytes: nil, usualByNowBytes: nil,
+    let overview = Overview(asOf: now, monitor: monitor, health: condition, last24HoursBytes: total, todayBytes: today, usualByNowBytes: nil,
                             usualDayBytes: nil, level: .typical, verdict: "", days: [], apps: apps, explainedShare: nil, includesOtherDisks: false,
                             undatedBytes: nil, undatedSince: nil, swapBytes: swap, events: events)
     return Page(overview: overview, days: [], events: events, apps: [], since: nil)
@@ -128,15 +129,33 @@ private func page(events: [ActivityEvent], state: MonitorStatus.State = .running
     #expect(InvestigationPage.unmatchedShare(missing: 2, total: 100) == 0.02)
 }
 
-@MainActor private func settle(_ store: Store) async throws {
+@MainActor private func settle(_ store: Store, after previous: Date? = nil) async throws {
     let deadline = ContinuousClock.now + .seconds(5)
-    while store.refreshed == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-    try #require(store.refreshed != nil)
+    while store.refreshed == previous && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    try #require(store.refreshed != previous)
 }
 
-@MainActor @Test func swapAloneAppearsInThePanel() {
-    let overview = page(events: [], now: midnight, swap: 163_840_000).overview
-    #expect(GlanceWriters.rows(overview).map(\.name) == [Palette.swapping])
+@MainActor @Test func swapAloneAppearsInThePanel() throws {
+    let folder = try directory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = Store(directory: folder)
+    func height(_ swap: UInt64) -> CGFloat {
+        let panel = GlancePage(store: store, page: page(events: [], now: midnight, swap: swap), navigator: Navigator())
+        return NSHostingView(rootView: panel.frame(width: 348)).fittingSize.height
+    }
+    #expect(height(163_840_000) > height(0))
+}
+
+@MainActor @Test func realWritersCannotCollideWithSummaryRows() {
+    let apps = [Palette.other, Palette.swapping, GlanceWriters.unmatched, "Other", "Editor", "Viewer"].enumerated().map { index, name in
+        AppUsage(name: name, kind: .app, category: .other, note: nil, bundle: nil, writtenBytes: UInt64(100 - index),
+                 typicalDayBytes: nil, daysSeen: 1, firstSeen: midnight, lastSeen: midnight)
+    }
+    for overview in [page(events: [], now: midnight, swap: 500, apps: apps).overview,
+                     page(events: [], now: midnight, total: 1000, apps: apps).overview] {
+        let rows = GlanceWriters.rows(overview)
+        #expect(Set(rows.map(\.id)).count == rows.count)
+    }
 }
 
 @MainActor @Test func theChartNeverAssignsOtherDiskBytesToTheSSD() {
@@ -157,17 +176,34 @@ private func page(events: [ActivityEvent], state: MonitorStatus.State = .running
     let label = AppDelegate.statusLabel(page(events: [], now: midnight).overview)
     #expect(label.contains("No data"))
     #expect(!label.contains("0 B"))
+    let idle = AppDelegate.statusLabel(page(events: [], now: midnight, today: 0).overview)
+    #expect(idle.contains("0 B written today"))
 }
 
-@MainActor @Test func refreshingTheSameAppInvalidatesItsDetails() async throws {
+@MainActor @Test func refreshingTheSameAppKeepsItsPageUntilFreshDataArrives() async throws {
     let folder = try directory()
     defer { try? FileManager.default.removeItem(at: folder) }
+    let history = try History(directory: folder, compactIfNew: true)
     let store = Store(directory: folder)
-    let view = AppView(store: store, navigator: Navigator(), name: "Finder")
-    let before = view.loadKey
-    store.refresh()
-    try await settle(store)
-    #expect(view.loadKey != before)
+    let view = AppView(store: store, navigator: Navigator(), name: "Editor")
+    let now = Date()
+    var updates: [UInt64?] = []
+    var previousKey: AppView.LoadKey?
+    for index in 1...2 {
+        let end = now.addingTimeInterval(Double(index - 3) * 30)
+        let frame = NativeFrame(time: end, intervalStart: end.addingTimeInterval(-30), coverage: ProcessCoverage(),
+                                observedProcessWriteBytes: "1000", processes: [], block: [], awakeSeconds: 30,
+                                sources: [ActivitySource(name: "Editor", kind: .app, writtenBytes: 1000)], attributedWriteBytes: 1000)
+        try history.append([], nativeWindow: NativeWindow([frame]))
+        let previous = store.refreshed
+        store.refresh(force: true)
+        try await settle(store, after: previous)
+        if view.loadKey != previousKey {
+            previousKey = view.loadKey
+            await view.load(into: Binding(get: { nil }, set: { updates.append((try? $0?.get())?.usage.writtenBytes) }))
+        }
+    }
+    #expect(updates == [1000, 2000])
 }
 
 @MainActor @Test func damagedHistoryDoesNotMeanNoWritesForAnApp() async throws {
@@ -180,15 +216,17 @@ private func page(events: [ActivityEvent], state: MonitorStatus.State = .running
     await #expect(throws: (any Error).self) { try await store.app("Finder") }
 }
 
-@MainActor @Test func startingMonitoringRequestsFreshStatus() async throws {
+@MainActor @Test(arguments: [nil, "restart failed"] as [String?])
+func monitoringAlwaysRefreshesAfterAnInFlightRead(_ error: String?) async throws {
     let folder = try directory()
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = Store(directory: folder)
-    var started = false
-    let failure = await store.changeMonitoring { started = true; return nil }
-    #expect(started && failure == nil)
-    try await settle(store)
-    guard case .empty = store.phase else { Issue.record("Expected a fresh read of the empty history"); return }
+    var reads = 0
+    store.onChange = { _ in reads += 1 }
+    store.refresh()
+    let problem = await store.changeMonitoring { error }
+    #expect(problem == error)
+    #expect(reads == 2)
 }
 
 @MainActor @Test func hiddenWritersStayMatchedWhenThePanelTruncates() {

@@ -66,31 +66,58 @@ enum ActivityBuilder {
     static let mergeSeconds = 900.0
 
     static func slices(_ samples: [StorageSample], windows: [NativeWindow]) -> [Slice] {
-        let devices = Dictionary(grouping: samples) { $0.machine + $0.device }
-        // The drive seen most recently leads. Writes to other internal drives join its stretches.
-        let ordered = devices.values.sorted { ($0.last?.time ?? .distantPast) > ($1.last?.time ?? .distantPast) }
-        var result: [Slice] = []
-        for rows in ordered {
-            let previousDrives = result.indices
+        struct Reading {
+            var first, last: Int
+            var bytes: UInt64
+            var slept, gap: Bool
+        }
+        var readings: [Reading] = []
+        for indices in Dictionary(grouping: samples.indices, by: { samples[$0].machine + samples[$0].device }).values {
             var chain = SMARTWriteChain()
-            for row in rows {
-                guard let interval = chain.observe(row), interval.end > interval.start,
+            var anchor: Int?
+            for index in indices {
+                let row = samples[index]
+                let interval = chain.observe(row)
+                guard row.source == "live", row.hasWriteUnits else { continue }
+                defer { anchor = index }
+                guard let anchor, let interval, interval.end > interval.start,
                       let bytes = interval.writeBytes.flatMap(UInt64.init) else { continue }
-                let slice = Slice(start: interval.start, end: interval.end, awake: interval.awakeSeconds, bytes: bytes,
-                                  swap: interval.swapOutPages.map { $0 * (row.system?.pageSize ?? 16_384) },
-                                  slept: interval.flags.contains("sleep gap"),
-                                  gap: interval.flags.contains("sampling gap or unknown elapsed time"))
-                // Concurrent drives share one system swap counter. A new drive may have
-                // no usable interval at all, or only cover part of the retained history.
-                if let match = previousDrives.first(where: { result[$0].start <= slice.anchor && slice.anchor < result[$0].end })
-                    ?? previousDrives.first(where: { result[$0].start < slice.end && slice.start < result[$0].end }) {
-                    result[match].bytes += bytes
-                } else {
-                    result.append(slice)
-                }
+                readings.append(Reading(first: anchor, last: index, bytes: bytes, slept: interval.flags.contains("sleep gap"),
+                                        gap: interval.flags.contains("sampling gap or unknown elapsed time")))
             }
         }
-        result.sort { $0.start < $1.start }
+        // Keep the full span of overlapping SSD counters. A gap on one drive must never
+        // become a short burst on another, and the host's swap and awake time count once.
+        readings.sort { samples[$0.first].time < samples[$1.first].time }
+        var merged: [Reading] = []
+        for var reading in readings {
+            // A clock correction can overlap earlier readings of the same drive.
+            if let prior = merged.last, samples[prior.last].machine == samples[reading.first].machine,
+               samples[prior.last].device != samples[reading.first].device {
+                let boundary = samples[prior.last].time
+                let overlap = boundary.timeIntervalSince(samples[reading.first].time)
+                if overlap > 0 {
+                    // Sequential SMART queries straddle a poll boundary by a few seconds.
+                    if overlap < Interval.minimumRateSeconds && samples[reading.last].time.timeIntervalSince(boundary) >= Interval.minimumRateSeconds {
+                        reading.first = prior.last
+                    } else {
+                        merged.removeLast()
+                        reading.first = prior.first
+                        if boundary > samples[reading.last].time { reading.last = prior.last }
+                        reading.bytes += prior.bytes
+                        reading.gap = reading.gap || prior.gap
+                        reading.slept = reading.slept || prior.slept
+                    }
+                }
+            }
+            merged.append(reading)
+        }
+        let result = merged.map { reading in
+            let first = samples[reading.first], last = samples[reading.last]
+            return Slice(start: first.time, end: last.time, awake: Interval.awakeDelta(first, last), bytes: reading.bytes,
+                         swap: Interval.swapDelta(first, last).map { $0 * (last.system?.pageSize ?? 16_384) },
+                         slept: reading.slept, gap: reading.gap)
+        }
         // The driver counter covers what the SSD counter has not yet, or cannot without smartctl.
         var extra: [Slice] = []
         var cursor = 0

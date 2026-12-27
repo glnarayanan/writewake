@@ -80,12 +80,8 @@ func liveSourcesFollowARealWrite() throws {
     let handle = try FileHandle(forUpdating: file)
     try handle.synchronize()
     let result = try sampler.sample(devices: [])
-    // Systems without coalition totals must report nothing rather than zero.
-    #expect((result.sources == nil) == (result.attributedWriteBytes == nil))
-    guard let sources = result.sources, let total = result.attributedWriteBytes else {
-        print("SKIP live write attribution (coalition counters unavailable)")
-        return
-    }
+    let sources = try #require(result.sources)
+    let total = try #require(result.attributedWriteBytes)
     #expect(total >= 8_000_000)
     #expect(sources.count <= SourceSampler.retained)
     #expect(sources.allSatisfy { !$0.name.isEmpty })

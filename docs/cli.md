@@ -98,9 +98,9 @@ Use --json where shown by help. Standard output contains the requested JSON valu
 
 | New output | Shape |
 | --- | --- |
-| `summary --json` | Object with version 1: asOf, monitor, health, last24HoursBytes, todayBytes, usualByNowBytes, usualDayBytes, level, verdict, days, apps, explainedShare, includesOtherDisks, undatedBytes, undatedSince, swapBytes and events. |
+| `summary --json` | Object with version 1: asOf, monitor, health, last24HoursBytes, todayBytes, usualByNowBytes, usualDayBytes, level, verdict, days, apps, optional hiddenWriterBytes (total beyond the first twelve apps), explainedShare, includesOtherDisks, undatedBytes, undatedSince, swapBytes and events. |
 | `events --json` | Array of busy periods: id, start, end, awakeSeconds, writtenBytes, swapBytes, topSources, afterWake and ongoing. |
-| `investigate --json` | Object with version 1: headline, summary, contributors, timeline, findings, similar, nextSteps and coverage. Findings carry topic, text, basis and confidence. |
+| `investigate --json` | Object with version 1: headline, summary, contributors, timeline, findings, similar, nextSteps and coverage. Timeline points can include `containsOverage` when app and swap bytes exceed SSD writes before grouping or truncation. Findings carry topic, text, basis and confidence. |
 | `apps --json` | Array: name, kind, category, writtenBytes, typicalDayBytes, daysSeen, firstSeen and lastSeen. |
 | `--json` or `overview --json` | Object with asOf, since, monitoring, devices and recentAnomalies. Optional writers, lastNative and coverage reuse existing models. Each device includes machine, device, source, freshness, quality, attempts, missingWriteCounters, intervalCount and qualifiedCount. Optional fields include firstAttempt, sampleTime, smart, issue, lifetimeHostWriteBytes, observedHostWriteBytes, qualifiedPeakBytesPerSecond and latestInterval. |
 | `doctor --json` | Without history, historyStatus is "absent" and sqliteIntegrity is omitted because no check ran. Existing histories retain the boolean sqliteIntegrity field and omit historyStatus. |

@@ -123,6 +123,8 @@ import Testing
     #expect(mixed.writtenBytes! > 990_000_000)
     #expect(mixed.contributors[0].writtenBytes == 600_000_000)
     #expect(mixed.unexplainedBytes! > 390_000_000 && mixed.unexplainedBytes! < 410_000_000)
+    #expect(mixed.timeline.count == 11)
+    #expect(mixed.timeline.prefix(10).allSatisfy { $0.sources.first?.name == "Safari" && $0.awakeSeconds == 30 })
     #expect(mixed.timeline.reduce(0) { $0 + $1.writtenBytes } == mixed.writtenBytes)
 }
 

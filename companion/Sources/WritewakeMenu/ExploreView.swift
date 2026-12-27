@@ -66,7 +66,7 @@ struct ExploreView: View {
         case .ready(let page):
             switch navigator.place {
             case .period(let period): InvestigationView(store: store, navigator: navigator, period: period).navigationTitle("What happened")
-            case .app(let name): AppView(store: store, navigator: navigator, name: name).navigationTitle(name)
+            case .app(let name): AppView(store: store, navigator: navigator, name: name).id(name).navigationTitle(name)
             case .days, nil: DaysView(store: store, page: page, navigator: navigator).navigationTitle("Days")
             }
         }
@@ -223,14 +223,15 @@ struct AppView: View {
             case .failure(let error): FailedView(message: error.localizedDescription) { store.refresh(force: true) }
             }
         }
-        .task(id: loadKey) {
-            result = nil
-            do {
-                let answer = try await store.app(name)
-                if !Task.isCancelled { result = .success(answer) }
-            } catch {
-                if !Task.isCancelled { result = .failure(error) }
-            }
+        .task(id: loadKey) { await load(into: $result) }
+    }
+
+    func load(into target: Binding<Result<AppPage?, Error>?>) async {
+        do {
+            let answer = try await store.app(name)
+            if !Task.isCancelled { target.wrappedValue = .success(answer) }
+        } catch {
+            if !Task.isCancelled { target.wrappedValue = .failure(error) }
         }
     }
 

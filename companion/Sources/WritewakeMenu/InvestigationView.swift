@@ -169,6 +169,7 @@ struct InvestigationPage: View {
 /// get one, which keeps them distinct for colour-blind readers.
 struct Palette {
     static let swapping = "Memory swapping"
+    static let total = "SSD total"
     static let other = "Everything else"
     let leaders: [String]
 
@@ -177,7 +178,8 @@ struct Palette {
     }
 
     func color(_ name: String) -> Color {
-        name == Self.swapping ? Style.swap : name == leaders.first ? Style.first : name == leaders.dropFirst().first ? Style.second : Style.rest
+        if name == Self.total { return Style.muted }
+        return name == Self.swapping ? Style.swap : name == leaders.first ? Style.first : name == leaders.dropFirst().first ? Style.second : Style.rest
     }
 }
 
@@ -221,23 +223,15 @@ struct TimelineChart: View {
         return found.filter { $0.timeIntervalSince(start) > span * 0.06 && end.timeIntervalSince($0) > span * 0.06 }
     }
 
-    private var names: [String] {
+    var names: [String] {
         let palette = Palette(result)
-        return palette.leaders + ((result.swapBytes ?? 0) > 0 ? [Palette.swapping] : []) + [Palette.other]
-    }
-
-    // App counters cover every disk. If they exceed the SSD, its breakdown is unknown.
-    private static func exceedsSSD(_ point: Investigation.Point) -> Bool {
-        var remaining = point.writtenBytes
-        for source in point.sources {
-            if source.writtenBytes > remaining { return true }
-            remaining -= source.writtenBytes
-        }
-        return point.swapBytes > remaining
+        let visible = Set(segments.map(\.name))
+        let ordered = palette.leaders + [Palette.swapping, Palette.other, Palette.total]
+        return ordered.filter(visible.contains)
     }
 
     static func parts(_ point: Investigation.Point, leaders: [String]) -> [(String, UInt64)] {
-        if exceedsSSD(point) { return [("SSD total", point.writtenBytes)] }
+        if point.exceedsSSD { return [(Palette.total, point.writtenBytes)] }
         var parts = leaders.map { name in (name, point.sources.first { $0.name == name }?.writtenBytes ?? 0) }
         parts.append((Palette.swapping, point.swapBytes))
         let named = parts.reduce(0) { $0 + $1.1 }
@@ -325,7 +319,7 @@ struct TimelineChart: View {
                 }
             }
             .font(.caption).foregroundStyle(Style.muted).accessibilityHidden(true)
-            if points.contains(where: { Self.exceedsSSD($0) }) {
+            if points.contains(where: \.exceedsSSD) {
                 Text("Where app totals exceed SSD writes, the bar shows the SSD total without a breakdown.").font(.caption).foregroundStyle(Style.muted)
             }
             if !gaps.isEmpty {
@@ -343,7 +337,7 @@ struct TimelineChart: View {
         }
         var names = point.sources.prefix(2).map { "\($0.name) \(Readable.bytes($0.writtenBytes))" }
         if point.swapBytes > 0 { names.append("swapping \(Readable.bytes(point.swapBytes))") }
-        if Self.exceedsSSD(point) { names = ["SSD breakdown unavailable"] }
+        if point.exceedsSSD { names = ["SSD breakdown unavailable"] }
         let time = point.end.timeIntervalSince(point.start) > 90 ? readable.range(point.start, point.end) : point.start.formatted(date: .omitted, time: .standard)
         return "\(time)  \(Readable.bytes(point.writtenBytes))" + (names.isEmpty ? "" : "  " + names.joined(separator: ", "))
     }

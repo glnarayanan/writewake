@@ -321,3 +321,52 @@ final class Lab {
     #expect(together.map(\.bytes) == [153_600_000])
     #expect(together.first?.swap == 5 * 16_384)
 }
+
+@Test func aDriveReturningFromAGapDoesNotInventABurstOnAnotherDrive() throws {
+    let lab = try Lab()
+    try lab.stretch(from: Lab.at(1, 8, 15), bytes: 10_000_000_000)
+    let windows = try lab.history.windows(since: Lab.at(1, 8))
+    #expect(!windows.isEmpty)
+    func row(_ second: Int, _ drive: String, units: Int = 0) -> StorageSample {
+        var sample = lab.sample(Lab.at(1, 8).addingTimeInterval(Double(second)), counters: ["data_units_written": String(units)])
+        sample.device = drive
+        sample.system?.vm["swapouts"] = UInt64(second)
+        return sample
+    }
+    // Drives sampled one second apart still yield two distinct polling intervals.
+    let staggered = [row(0, "A"), row(1, "B"), row(300, "A", units: 1), row(301, "B", units: 2),
+                     row(600, "A", units: 4), row(601, "B", units: 6)]
+    let polls = ActivityBuilder.slices(staggered, windows: [])
+    #expect(polls.map(\.bytes) == [3 * 512_000, 7 * 512_000])
+    #expect(polls.reduce(0) { $0 + ($1.swap ?? 0) } == 601 * 16_384)
+
+    for overlap in [1, 3601] {
+        let samples = [row(0, "A"), row(7200 - overlap, "B"), row(7200, "A", units: 117_188), row(7500, "B")]
+        let slices = ActivityBuilder.slices(samples, windows: windows)
+        #expect(slices.first?.start == Lab.at(1, 8))
+        #expect(slices.first?.unmonitored == true)
+        #expect(slices.reduce(0) { $0 + $1.bytes } == 117_188 * 512_000)
+        #expect(slices.reduce(0) { $0 + ($1.swap ?? 0) } == 7500 * 16_384)
+        #expect(slices.reduce(0) { $0 + ($1.awake ?? 0) } == 7500)
+        #expect(ActivityBuilder.runs(slices).isEmpty)
+    }
+}
+
+@Test func overviewRoundTripKeepsWritersBeyondTheDisplayLimit() throws {
+    let lab = try Lab()
+    for batch in 0..<3 {
+        let writers = (1...5).map { ActivitySource(name: "Editor \(batch * 5 + $0)", kind: .app, writtenBytes: 1_024_000) }
+        try lab.stretch(from: Lab.at(1, 9, batch * 5), bytes: 5_120_000, sources: writers)
+    }
+    let overview = try lab.insights(now: Lab.at(1, 10)).overview()
+    #expect(overview.apps.count == 12)
+    #expect(overview.allWriterBytes == 15_360_000)
+    let encoded = try JSONEncoder().encode(overview)
+    let decoded = try JSONDecoder().decode(Overview.self, from: encoded)
+    #expect(decoded.allWriterBytes == overview.allWriterBytes)
+
+    var legacy = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    legacy.removeValue(forKey: "hiddenWriterBytes")
+    let old = try JSONDecoder().decode(Overview.self, from: JSONSerialization.data(withJSONObject: legacy))
+    #expect(old.allWriterBytes == 12_288_000)
+}

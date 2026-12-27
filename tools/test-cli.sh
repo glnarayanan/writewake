@@ -107,20 +107,25 @@ SQL
     "$bin" apps --state "$state" > "$work/swap"
     grep -q 'Memory swapping' "$work/swap"
     sqlite3 -bail "$db" <<'SQL'
-WITH RECURSIVE writers(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM writers WHERE i<15)
-UPDATE native_windows SET payload=json_set(payload,
+-- Each real batch retains at most twelve writers. Spread fifteen over three minutes.
+WITH batches(n) AS (VALUES(1),(2),(3)), writers(i) AS (VALUES(1),(2),(3),(4),(5))
+INSERT INTO native_windows(timestamp,payload)
+SELECT timestamp-60*n, json_set(payload,
+ '$.start',(timestamp-60*n-60)*1000,'$.end',(timestamp-60*n)*1000,
  '$.activity.swap',json_array(0,0),'$.activity.swapBytes',0,
- '$.activity.ssd',json_array(7500,7500),'$.activity.ssdBytes',15000000,'$.activity.attributedBytes',15000000,
- '$.activity.sources',(SELECT json_group_array(json_object('name','App '||i,'kind','app',
- 'writtenBytes',1000000,'series',json_array(500,500))) FROM writers));
+ '$.activity.ssd',json_array(2500,2500),'$.activity.ssdBytes',5000000,'$.activity.attributedBytes',5000000,
+ '$.activity.sources',(SELECT json_group_array(json_object('name','App '||((n-1)*5+i),'kind','app',
+ 'writtenBytes',1000000,'series',json_array(500,500))) FROM writers))
+FROM native_windows CROSS JOIN batches ORDER BY n DESC;
+DELETE FROM native_windows WHERE timestamp=(SELECT max(timestamp) FROM native_windows);
 SQL
     "$bin" overview --state "$state" > "$work/many"
-    grep -q 'Everything else.*9.00 MB' "$work/many"
+    grep -q 'Everything else.*9[.]00 MB' "$work/many"
     ! grep -q 'Not matched' "$work/many" || exit 1
     # A bare end time belongs to the start date or its next calendar day.
     sqlite3 -bail "$db" <<'SQL'
 DELETE FROM native_windows;
-WITH offsets(s) AS (VALUES(-300),(0),(300),(600)), times(t) AS (
+WITH offsets(s) AS (VALUES(-300),(0),(300),(330),(600)), times(t) AS (
     SELECT unixepoch('now','start of day','-7 days')+s FROM offsets)
 INSERT INTO measurements(machine,device,source,timestamp,payload)
 SELECT 'fixture','ssd','live',t,json_object('machine','fixture','device','ssd','source','live','boot','fixture',
@@ -129,9 +134,13 @@ SELECT 'fixture','ssd','live',t,json_object('machine','fixture','device','ssd','
 FROM times ORDER BY t;
 SQL
     day=$(sqlite3 "$db" "SELECT date(min(timestamp),'unixepoch') FROM measurements")
-    for end in 00:05 00:05:00; do
+    for end in 00:05 00:05:30; do
         "$bin" investigate --utc --state "$state" --from "$day 23:55" --to "$end" --json |
-            perl -MJSON::PP -0777 -ne 'my $r=decode_json($_); die "wrong midnight range" unless $r->{end}-$r->{start} == 600000'
+            perl -MJSON::PP -0777 -e '
+                my $r=decode_json(<STDIN>);
+                my $expected = $ARGV[0] eq "00:05" ? 600000 : 630000;
+                die "wrong midnight range for $ARGV[0]" unless $r->{end}-$r->{start} == $expected;
+            ' "$end"
     done
 )
 shasum -a 256 "$db" > "$work/before"
@@ -354,16 +363,24 @@ echo 'PASS: private checkpoint replacement, failed save, unchanged prior bytes a
 result=0
 "$bin" watch --launchd --interval 0 --state "$work/service" > /dev/null 2>&1 || result=$?
 [[ $result == 0 ]]
+# Fail both the first write and its final retry while the executable is replaced.
+"$bin" pause --state "$work/service" > /dev/null
+sqlite3 -bail "$work/service/history.sqlite3" "CREATE TRIGGER full BEFORE INSERT ON native_windows
+    BEGIN SELECT RAISE(FAIL,'fixture full'); END;"
 cp "$bin" "$work/ww"
 "$work/ww" watch --launchd --quiet --interval 15 --state "$work/service" 2> "$work/service.err" &
 watcher=$!
 (sleep 60; kill "$watcher" 2> /dev/null) &
 guard=$!
-sleep 3
+for ((i=0; i<100; i++)); do
+    if grep -q 'fixture full' "$work/service.err"; then break; fi
+    sleep 0.1
+done
 cp "$bin" "$work/ww.new" && mv -f "$work/ww.new" "$work/ww"
 result=0
 wait "$watcher" || result=$?
 kill "$guard" 2> /dev/null || true
 [[ $result == 75 ]] || { cat "$work/service.err" >&2; exit 1; }
+[[ $(grep -c 'fixture full' "$work/service.err") == 2 ]]
 grep -q 'executable replaced' "$work/service.err"
 echo 'PASS: service mode exits 0 on errors and 75 after an upgrade'

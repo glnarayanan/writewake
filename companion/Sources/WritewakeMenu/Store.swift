@@ -112,12 +112,14 @@ final class Store {
     }
 
     func changeMonitoring(_ action: () async -> String?) async -> String? {
-        if let failure = await action() { return failure }
+        // A failed restart can still have stopped the watcher.
+        let failure = await action()
         // Give launchd time to update the lock, then read again even if a refresh was in flight.
         try? await Task.sleep(for: .seconds(2))
         await task?.value
         refresh(force: true)
-        return nil
+        await task?.value
+        return failure
     }
 
     func app(_ name: String) async throws -> AppPage? {

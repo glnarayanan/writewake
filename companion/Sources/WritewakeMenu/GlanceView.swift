@@ -126,7 +126,7 @@ struct FailedView: View {
     }
 }
 
-private struct GlancePage: View {
+struct GlancePage: View {
     let store: Store
     let page: Page
     let navigator: Navigator
@@ -191,8 +191,7 @@ private struct GlancePage: View {
             SectionTitle("Who wrote most", trailing: "Last 24 hours")
             let largest = rows.map(\.bytes).max() ?? 0
             ForEach(rows) { row in
-                WriterRow(name: row.name, bytes: row.bytes, largest: largest,
-                          tint: row.name == GlanceWriters.unmatched || row.name == Palette.other ? Style.rest : row.name == Palette.swapping ? Style.swap : Style.first, icon: row.icon)
+                WriterRow(name: row.name, bytes: row.bytes, largest: largest, tint: row.tint, icon: row.icon)
             }
             if overview.includesOtherDisks {
                 Text(Overview.otherDisksNote).font(.caption).foregroundStyle(Style.muted).fixedSize(horizontal: false, vertical: true)
@@ -218,13 +217,35 @@ private struct GlancePage: View {
 
 enum GlanceWriters {
     static let unmatched = "Not matched to an app"
-    struct Row: Identifiable { var id: String { name }; let name: String; let bytes: UInt64; let icon: SourceIcon? }
+    struct Row: Identifiable {
+        enum ID: Hashable { case writer(String), swap, other, unmatched }
+        let id: ID
+        let bytes: UInt64
+        let icon: SourceIcon?
+
+        var name: String {
+            switch id {
+            case .writer(let name): name
+            case .swap: Palette.swapping
+            case .other: Palette.other
+            case .unmatched: GlanceWriters.unmatched
+            }
+        }
+
+        var tint: Color {
+            switch id {
+            case .writer: Style.first
+            case .swap: Style.swap
+            case .other, .unmatched: Style.rest
+            }
+        }
+    }
 
     static func rows(_ overview: Overview) -> [Row] {
         guard !overview.apps.isEmpty || overview.swapBytes > 0 else { return [] }
-        var rows = overview.apps.map { Row(name: $0.name, bytes: $0.writtenBytes, icon: SourceIcon(bundle: $0.bundle, category: $0.category, kind: $0.kind)) }
+        var rows = overview.apps.map { Row(id: .writer($0.name), bytes: $0.writtenBytes, icon: SourceIcon(bundle: $0.bundle, category: $0.category, kind: $0.kind)) }
         if overview.swapBytes > 0 {
-            rows.append(Row(name: Palette.swapping, bytes: overview.swapBytes, icon: SourceIcon(bundle: nil, category: .memory, kind: .kernel)))
+            rows.append(Row(id: .swap, bytes: overview.swapBytes, icon: SourceIcon(bundle: nil, category: .memory, kind: .kernel)))
         }
         rows.sort { $0.bytes > $1.bytes }
         let named = overview.allWriterBytes
@@ -236,10 +257,10 @@ enum GlanceWriters {
         if rows.count > limit {
             rows = Array(rows.prefix(limit - 1))
             let other = named - rows.reduce(0) { $0 + $1.bytes }
-            rows.append(Row(name: Palette.other, bytes: other, icon: nil))
+            rows.append(Row(id: .other, bytes: other, icon: nil))
         }
         if let missing {
-            rows.append(Row(name: unmatched, bytes: missing, icon: SourceIcon(bundle: nil, category: .other, kind: .system)))
+            rows.append(Row(id: .unmatched, bytes: missing, icon: SourceIcon(bundle: nil, category: .other, kind: .system)))
         }
         return rows
     }
