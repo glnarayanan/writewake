@@ -70,7 +70,8 @@ private func frame(_ start: Date, _ seconds: Double = 30, awake: Double? = nil, 
     #expect(interval.flags == ["interval too short for a rate"])
 }
 
-@Test func liveSourcesFollowARealWrite() throws {
+@Test(.enabled(if: ProcessInfo.processInfo.environment["WRITEWAKE_LIVE_SOURCES"] == "1"))
+func liveSourcesFollowARealWrite() throws {
     let sampler = NativeSampler()
     _ = try sampler.sample(devices: [])
     let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -80,7 +81,11 @@ private func frame(_ start: Date, _ seconds: Double = 30, awake: Double? = nil, 
     try handle.synchronize()
     let result = try sampler.sample(devices: [])
     // Systems without coalition totals must report nothing rather than zero.
-    guard let sources = result.sources, let total = result.attributedWriteBytes else { return }
+    #expect((result.sources == nil) == (result.attributedWriteBytes == nil))
+    guard let sources = result.sources, let total = result.attributedWriteBytes else {
+        print("SKIP live write attribution (coalition counters unavailable)")
+        return
+    }
     #expect(total >= 8_000_000)
     #expect(sources.count <= SourceSampler.retained)
     #expect(sources.allSatisfy { !$0.name.isEmpty })

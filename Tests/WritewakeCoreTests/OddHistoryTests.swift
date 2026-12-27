@@ -34,6 +34,11 @@ import Testing
     #expect(today.writtenBytes! < 1_100_000_000)
     #expect(today.coverage.notes.contains { $0.contains("while monitoring was off") })
     #expect(!today.findings.contains { $0.topic == .wake })
+
+    let gap = try insights.investigate(from: Lab.at(6, 8), to: Lab.at(6, 9))
+    #expect(gap.writtenBytes == nil && gap.timeline.isEmpty)
+    #expect(gap.coverage.measuredShare == 0)
+    #expect(gap.coverage.notes.contains { $0.contains("not counted") })
 }
 
 @Test func hourlySummariesAreMonitoredTimeAndLimitClaims() throws {
@@ -108,6 +113,9 @@ import Testing
     let part = try lab.insights(now: Lab.at(1, 9, 8)).investigate(from: start.addingTimeInterval(90), to: Lab.at(1, 9, 8))
     #expect(part.writtenBytes! < 430_000_000 && part.writtenBytes! > 410_000_000)
     #expect(part.unexplainedBytes! < 5_000_000 && part.contributors[0].share! > 0.98)
+    #expect(part.timeline.first?.start == part.start)
+    #expect(part.timeline.reduce(0) { $0 + $1.writtenBytes } == part.writtenBytes)
+    #expect(try #require(part.peakTime) >= part.start)
 
     // The next reading has no app detail, so the period falls back to whole readings.
     try lab.stretch(from: Lab.at(1, 9, 5), bytes: 400_000_000, timeline: false)
@@ -115,4 +123,67 @@ import Testing
     #expect(mixed.writtenBytes! > 990_000_000)
     #expect(mixed.contributors[0].writtenBytes == 600_000_000)
     #expect(mixed.unexplainedBytes! > 390_000_000 && mixed.unexplainedBytes! < 410_000_000)
+    #expect(mixed.timeline.reduce(0) { $0 + $1.writtenBytes } == mixed.writtenBytes)
+}
+
+@Test func twoDetailedReadingsKeepPartialTiming() throws {
+    let lab = try Lab()
+    try lab.stretch(from: Lab.at(1, 9), bytes: 600_000_000)
+    try lab.stretch(from: Lab.at(1, 9, 5), bytes: 400_000_000)
+    let from = Lab.at(1, 9).addingTimeInterval(90), to = Lab.at(1, 9, 10)
+    let result = try lab.insights(now: to).investigate(from: from, to: to)
+    #expect(result.timeline.count == 17 && result.timeline.first?.start == from)
+    #expect(result.timeline.reduce(0) { $0 + $1.writtenBytes } == 820_000_000)
+}
+
+@Test(arguments: [true, false])
+func attributionNeedsCoalitionReadingsEvenWhenTheSSDIsCovered(intermittent: Bool) throws {
+    let lab = try Lab()
+    let start = Lab.at(1, 9)
+    try lab.stretch(from: start, bytes: 200_000_000, timeline: false)
+    let frames = (0..<10).map { i -> NativeFrame in
+        let from = start.addingTimeInterval(Double(i * 30)), to = from.addingTimeInterval(30)
+        let block = BlockInterval(device: "ssd", start: from, end: to, elapsedSeconds: 30, bytesRead: 0,
+                                  bytesWritten: 20_000_000, readOperations: 0, writeOperations: 1, sleepGap: false)
+        let available = intermittent && i > 0
+        return NativeFrame(time: to, intervalStart: from, coverage: ProcessCoverage(), observedProcessWriteBytes: "0",
+                           processes: [], block: [block], elapsedSeconds: 30, sleepGap: false, awakeSeconds: 30,
+                           sources: available ? [] : nil, attributedWriteBytes: available ? 0 : nil)
+    }
+    try lab.history.append([], nativeWindow: NativeWindow(frames, cadence: 30))
+    let end = Lab.at(1, 9, 5), first = start.addingTimeInterval(30)
+    let insights = try lab.insights(now: end)
+    let missing = try insights.investigate(from: start, to: first)
+    #expect(!missing.coverage.completeAttribution && missing.writtenBytes == 20_000_000)
+    let mixed = try insights.investigate(from: start, to: end)
+    #expect(!mixed.coverage.completeAttribution)
+    let measuredZero = try insights.investigate(from: first, to: end)
+    #expect(measuredZero.coverage.completeAttribution == intermittent)
+}
+
+@Test func appWritesWithAnIdleSSDHaveNoPercentage() throws {
+    let lab = try Lab()
+    try lab.stretch(from: Lab.at(1, 9), bytes: 0, sources: [lab.browser(1_000_000)])
+    let result = try lab.insights(now: Lab.at(1, 10)).investigate(from: Lab.at(1, 9), to: Lab.at(1, 9, 5))
+    #expect(result.writtenBytes == 0 && result.contributors.first?.writtenBytes == 1_000_000)
+    #expect(!result.findings.contains { $0.topic == .contributors && $0.text.contains("%") })
+}
+
+@Test func kernelAloneCannotNameAnAppOnOtherDisks() throws {
+    let lab = try Lab()
+    let kernel = ActivitySource(name: "macOS kernel", kind: .kernel, writtenBytes: 2_000_000_000)
+    try lab.stretch(from: Lab.at(1, 9), bytes: 1_000_000_000, sources: [kernel])
+    let result = try lab.insights(now: Lab.at(1, 10)).investigate(from: Lab.at(1, 9), to: Lab.at(1, 9, 5))
+    #expect(result.summary.contains("other disks") && !result.summary.contains("wrote the most"))
+}
+
+@Test func invalidBlockLengthsYieldNoBlocks() throws {
+    let lab = try Lab()
+    try lab.stretch(from: Lab.at(1, 9), bytes: 1_000_000_000)
+    let result = try lab.insights(now: Lab.at(1, 10)).investigate(from: Lab.at(1, 9), to: Lab.at(1, 9, 5))
+    try #require(!result.timeline.isEmpty)
+    try #require(result.blocks(of: -1).isEmpty)
+    for length in [0, Double.infinity, .nan, .leastNonzeroMagnitude] {
+        #expect(result.blocks(of: length).isEmpty)
+    }
 }

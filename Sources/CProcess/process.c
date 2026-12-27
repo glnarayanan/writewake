@@ -2,6 +2,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <libproc.h>
+#include <pthread.h>
 #include <sys/resource.h>
 
 int writewake_pids(pid_t *pids, int capacity) {
@@ -56,14 +57,16 @@ int writewake_coalition_for_pid(pid_t pid, uint64_t *coalition) {
     return 0;
 }
 
+typedef int (*coalition_reader)(uint64_t, void *, size_t);
+static coalition_reader read_usage;
+
+static void lookup_coalition_reader(void) {
+    read_usage = (coalition_reader)dlsym(RTLD_DEFAULT, "coalition_info_resource_usage");
+}
+
 int writewake_coalition_written(uint64_t coalition, uint64_t *bytes) {
-    typedef int (*reader)(uint64_t, void *, size_t);
-    static reader read_usage;
-    static int looked_up;
-    if (!looked_up) {
-        read_usage = (reader)dlsym(RTLD_DEFAULT, "coalition_info_resource_usage");
-        looked_up = 1;
-    }
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, lookup_coalition_reader);
     if (read_usage == NULL) return ENOTSUP;
     /* The kernel copies at most its own structure size, so later additions do not matter. */
     uint64_t usage[usage_words] = {0};

@@ -13,8 +13,8 @@ struct GlanceView: View {
                 case .loading: PanelOpening { LoadingView() }
                 case .empty: PanelOpening { EmptyHistoryView(showsMark: false) }
                 case .failed(let message): PanelOpening { FailedView(message: message) { store.refresh(force: true) } }
-                case .ready(let page) where page.days.isEmpty: StartingView(overview: page.overview)
-                case .ready(let page): GlancePage(page: page, navigator: navigator)
+                case .ready(let page) where page.days.isEmpty: StartingView(store: store, overview: page.overview)
+                case .ready(let page): GlancePage(store: store, page: page, navigator: navigator)
                 }
             }
             Rectangle().fill(Style.line).frame(height: 1)
@@ -49,6 +49,7 @@ private struct LoadingView: View {
 
 /// The watcher has saved its first reading, but writes need two.
 private struct StartingView: View {
+    let store: Store
     let overview: Overview
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -63,7 +64,7 @@ private struct StartingView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("writewake compares readings taken five minutes apart, so the first totals appear a few minutes after monitoring starts. Comparisons with your usual day appear after five days.")
                     .foregroundStyle(Style.muted).fixedSize(horizontal: false, vertical: true)
-                MonitorNotice(monitor: overview.monitor)
+                MonitorNotice(store: store, monitor: overview.monitor)
             }
             .padding(.horizontal, Style.gutter).padding(.top, 60).padding(.bottom, Style.gutter)
         }
@@ -126,6 +127,7 @@ struct FailedView: View {
 }
 
 private struct GlancePage: View {
+    let store: Store
     let page: Page
     let navigator: Navigator
     private var overview: Overview { page.overview }
@@ -137,7 +139,8 @@ private struct GlancePage: View {
                 notices
                 DayChart(days: DayBytes.recent(page.days.map { DayBytes(day: $0.day, bytes: $0.writtenBytes) }, count: 14, until: overview.asOf),
                          usual: overview.usualDayBytes) { navigator.show(.period(.day($0))) }
-                if !overview.apps.isEmpty { writers }
+                let rows = GlanceWriters.rows(overview)
+                if !rows.isEmpty { writers(rows) }
                 events
             }
             .padding(.horizontal, Style.gutter).padding(.top, 50).padding(.bottom, Style.gutter)
@@ -150,7 +153,7 @@ private struct GlancePage: View {
                 if overview.health.level == .attention {
                     Notice(title: overview.health.headline, message: "Back up this Mac now. " + overview.health.reasons.joined(separator: " "))
                 }
-                MonitorNotice(monitor: overview.monitor)
+                MonitorNotice(store: store, monitor: overview.monitor)
             }
         }
     }
@@ -183,14 +186,13 @@ private struct GlancePage: View {
         return "Comparisons appear after five days of use"
     }
 
-    private var writers: some View {
+    private func writers(_ rows: [GlanceWriters.Row]) -> some View {
         VStack(alignment: .leading, spacing: 11) {
             SectionTitle("Who wrote most", trailing: "Last 24 hours")
-            let rows = GlanceWriters.rows(overview)
             let largest = rows.map(\.bytes).max() ?? 0
-            ForEach(rows.prefix(5)) { row in
+            ForEach(rows) { row in
                 WriterRow(name: row.name, bytes: row.bytes, largest: largest,
-                          tint: row.name == GlanceWriters.unmatched ? Style.rest : row.name == Palette.swapping ? Style.swap : Style.first, icon: row.icon)
+                          tint: row.name == GlanceWriters.unmatched || row.name == Palette.other ? Style.rest : row.name == Palette.swapping ? Style.swap : Style.first, icon: row.icon)
             }
             if overview.includesOtherDisks {
                 Text(Overview.otherDisksNote).font(.caption).foregroundStyle(Style.muted).fixedSize(horizontal: false, vertical: true)
@@ -219,14 +221,25 @@ enum GlanceWriters {
     struct Row: Identifiable { var id: String { name }; let name: String; let bytes: UInt64; let icon: SourceIcon? }
 
     static func rows(_ overview: Overview) -> [Row] {
+        guard !overview.apps.isEmpty || overview.swapBytes > 0 else { return [] }
         var rows = overview.apps.map { Row(name: $0.name, bytes: $0.writtenBytes, icon: SourceIcon(bundle: $0.bundle, category: $0.category, kind: $0.kind)) }
         if overview.swapBytes > 0 {
             rows.append(Row(name: Palette.swapping, bytes: overview.swapBytes, icon: SourceIcon(bundle: nil, category: .memory, kind: .kernel)))
         }
         rows.sort { $0.bytes > $1.bytes }
-        let named = rows.reduce(0) { $0 + $1.bytes }
-        if let total = overview.last24HoursBytes, total > named, Double(total - named) >= 0.1 * Double(total) {
-            rows = Array(rows.prefix(4)) + [Row(name: unmatched, bytes: total - named, icon: SourceIcon(bundle: nil, category: .other, kind: .system))]
+        let named = overview.allWriterBytes
+        let missing = overview.last24HoursBytes.flatMap { total -> UInt64? in
+            guard total > named, Double(total - named) >= 0.1 * Double(total) else { return nil }
+            return total - named
+        }
+        let limit = missing == nil ? 5 : 4
+        if rows.count > limit {
+            rows = Array(rows.prefix(limit - 1))
+            let other = named - rows.reduce(0) { $0 + $1.bytes }
+            rows.append(Row(name: Palette.other, bytes: other, icon: nil))
+        }
+        if let missing {
+            rows.append(Row(name: unmatched, bytes: missing, icon: SourceIcon(bundle: nil, category: .other, kind: .system)))
         }
         return rows
     }
@@ -251,6 +264,7 @@ struct HealthBadge: View {
 }
 
 struct MonitorNotice: View {
+    let store: Store
     let monitor: MonitorStatus
     @State private var failure: String?
     @State private var working = false
@@ -277,7 +291,7 @@ struct MonitorNotice: View {
         guard !working else { return }
         working = true
         Task {
-            failure = await control.run(monitor.state == .delayed ? .restart : .start)
+            failure = await store.changeMonitoring { await control.run(monitor.state == .delayed ? .restart : .start) }
             working = false
         }
     }

@@ -16,6 +16,7 @@ import Testing
     #expect(summary.bytesByCategory?["swapfile"] == 16384)
     #expect(summary.excluded == 1)
     #expect(summary.unsupported == 1)
+    #expect(!summary.groups.isEmpty)
     #expect(summary.groups.allSatisfy { $0.key.process == nil })
 }
 
@@ -146,6 +147,7 @@ import Testing
     #expect(summary.excluded == 0)
     #expect(summary.eventsByOperation == totals)
     #expect(summary.bytesByOperation == totals.mapValues { UInt64($0) * 4096 })
+    #expect(!summary.groups.isEmpty)
     #expect(summary.groups.allSatisfy { $0.key.process == nil })
     let capture = TraceRun(status: "completed", exitStatus: 0, started: Date(), ended: Date(), summary: summary)
     #expect(capture.assessment.outcome == "usable")

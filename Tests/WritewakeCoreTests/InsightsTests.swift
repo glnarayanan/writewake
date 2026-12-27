@@ -286,9 +286,39 @@ final class Lab {
     let insights = try lab.insights(now: Lab.at(3, 13))
     let narrow = try insights.investigate(from: Lab.at(3, 12, 1), to: Lab.at(3, 12, 2))
     #expect(narrow.start == Lab.at(3, 12) && narrow.end == Lab.at(3, 12, 5))
-    #expect(narrow.writtenBytes == 900_096_000 || narrow.writtenBytes == 899_584_000)
+    #expect(narrow.writtenBytes == 899_584_000)
     #expect(narrow.coverage.notes.contains { $0.contains("more than you asked for") })
     // A few minutes at the edge of a long period are not worth a warning.
     let day = try insights.investigate(from: Lab.at(3, 12, 2), to: Lab.at(3, 13))
     #expect(!day.coverage.notes.contains { $0.contains("more than you asked for") })
+}
+
+@Test func rollingDayDoesNotExcludeAGapItAlreadyCounted() throws {
+    for hour in [16, 25] {
+        let lab = try Lab()
+        try lab.stretch(from: Lab.at(1, 14), bytes: 102_400_000)
+        try lab.stretch(from: Lab.at(1, hour), bytes: 102_400_000, missed: 1_024_000_000)
+        let page = try lab.insights(now: Lab.at(2, 10)).overview()
+        #expect(page.last24HoursBytes == 1_228_800_000)
+        #expect(page.undatedNote == nil)
+        #expect(page.todayBytes == (hour == 16 ? 0 : 102_400_000))
+    }
+}
+
+@Test func disjointDrivesKeepTheirIntervalsWithoutDoublingSwap() throws {
+    let lab = try Lab()
+    func row(_ minute: Int, _ drive: String, units: Int) -> StorageSample {
+        var sample = lab.sample(Lab.at(1, 9, minute), counters: ["data_units_written": String(units)])
+        sample.device = drive
+        sample.system?.vm["swapouts"] = UInt64(minute)
+        return sample
+    }
+    let first = [row(0, "A", units: 0), row(5, "A", units: 100)]
+    let next = row(5, "B", units: 0)
+    #expect(ActivityBuilder.slices(first + [row(6, "B", units: 0)], windows: []).map(\.bytes) == [51_200_000])
+    let both = ActivityBuilder.slices(first + [next, row(10, "B", units: 200)], windows: [])
+    #expect(both.map(\.bytes) == [51_200_000, 102_400_000])
+    let together = ActivityBuilder.slices(first + [row(0, "B", units: 0), row(5, "B", units: 200)], windows: [])
+    #expect(together.map(\.bytes) == [153_600_000])
+    #expect(together.first?.swap == 5 * 16_384)
 }

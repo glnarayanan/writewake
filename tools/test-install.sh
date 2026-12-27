@@ -19,4 +19,30 @@ rm "$dir/bin/writewake"
 fake "writewake 0.1.0"
 grep -q "Removed" <<< "$(bash "$script" --uninstall)" || fail "uninstall"
 [[ ! -e $dir/bin/writewake ]] || fail "file still present"
+
+# Serve a local fixture archive through a mock downloader.
+mkdir "$dir/mock" "$dir/archive" "$dir/bin/writewake"
+export WRITEWAKE_VERSION=1.2.3 FIXTURE="$dir/archive" PATH="$dir/mock:$PATH"
+cat > "$dir/mock/curl" <<'MOCK'
+#!/bin/bash
+set -eu
+while [[ $1 != -o ]]; do shift; done
+cp "$FIXTURE/${3##*/}" "$2"
+MOCK
+printf '#!/bin/sh\nexit 0\n' > "$dir/mock/codesign"
+printf '#!/bin/sh\necho 1\n' > "$dir/mock/sysctl"
+chmod 755 "$dir/mock/"*
+(
+    cd "$FIXTURE"
+    printf '#!/bin/sh\necho "writewake 1.2.3"\n' > writewake
+    chmod 755 writewake
+    shasum -a 256 writewake > SHA256SUMS
+    zip -q writewake-1.2.3-macos-arm64.zip writewake SHA256SUMS
+    shasum -a 256 writewake-1.2.3-macos-arm64.zip > SHA256SUMS
+)
+if bash "$script" > "$dir/log" 2>&1; then fail "claimed installation over a directory"; fi
+[[ ! -e $dir/bin/writewake/.writewake.new ]] || fail "moved executable into a directory"
+rmdir "$dir/bin/writewake"
+bash "$script" > "$dir/log"
+[[ $("$dir/bin/writewake" --version) == 'writewake 1.2.3' ]] || fail "install"
 echo "install.sh checks passed"

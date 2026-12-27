@@ -70,7 +70,8 @@ enum ActivityBuilder {
         // The drive seen most recently leads. Writes to other internal drives join its stretches.
         let ordered = devices.values.sorted { ($0.last?.time ?? .distantPast) > ($1.last?.time ?? .distantPast) }
         var result: [Slice] = []
-        for (index, rows) in ordered.enumerated() {
+        for rows in ordered {
+            let previousDrives = result.indices
             var chain = SMARTWriteChain()
             for row in rows {
                 guard let interval = chain.observe(row), interval.end > interval.start,
@@ -79,9 +80,13 @@ enum ActivityBuilder {
                                   swap: interval.swapOutPages.map { $0 * (row.system?.pageSize ?? 16_384) },
                                   slept: interval.flags.contains("sleep gap"),
                                   gap: interval.flags.contains("sampling gap or unknown elapsed time"))
-                if index == 0 { result.append(slice) }
-                else if let match = result.firstIndex(where: { $0.start <= slice.anchor && slice.anchor <= $0.end }) {
+                // Concurrent drives share one system swap counter. A new drive may have
+                // no usable interval at all, or only cover part of the retained history.
+                if let match = previousDrives.first(where: { result[$0].start <= slice.anchor && slice.anchor < result[$0].end })
+                    ?? previousDrives.first(where: { result[$0].start < slice.end && slice.start < result[$0].end }) {
                     result[match].bytes += bytes
+                } else {
+                    result.append(slice)
                 }
             }
         }

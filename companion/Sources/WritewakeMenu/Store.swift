@@ -111,10 +111,19 @@ final class Store {
         }.value
     }
 
-    func app(_ name: String) async -> AppPage? {
+    func changeMonitoring(_ action: () async -> String?) async -> String? {
+        if let failure = await action() { return failure }
+        // Give launchd time to update the lock, then read again even if a refresh was in flight.
+        try? await Task.sleep(for: .seconds(2))
+        await task?.value
+        refresh(force: true)
+        return nil
+    }
+
+    func app(_ name: String) async throws -> AppPage? {
         let directory = directory
-        return await Task.detached(priority: .userInitiated) {
-            guard let insights = try? Self.open(directory),
+        return try await Task.detached(priority: .userInitiated) { () throws -> AppPage? in
+            guard let insights = try Self.open(directory),
                   let usage = insights.apps(from: insights.now.addingTimeInterval(-30 * 86400)).first(where: { $0.name == name })
             else { return nil }
             return AppPage(usage: usage, days: insights.appDays(name).map { DayBytes(day: $0.day, bytes: $0.bytes) },

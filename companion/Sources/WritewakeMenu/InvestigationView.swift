@@ -59,6 +59,11 @@ struct InvestigationPage: View {
         let name: String, bytes: UInt64, detail: String, note: String?, icon: SourceIcon?, tint: Color
     }
 
+    static func unmatchedShare(missing: UInt64, total: UInt64) -> Double? {
+        guard total > 0, Double(missing) >= 0.02 * Double(total) else { return nil }
+        return Double(missing) / Double(total)
+    }
+
     private var entries: [Entry] {
         let palette = Palette(result)
         var rows = result.contributors.enumerated().filter { $0.offset < 3 || $0.element.writtenBytes >= (result.writtenBytes ?? 0) / 100 }.map { _, item in
@@ -73,8 +78,8 @@ struct InvestigationPage: View {
                               tint: Style.swap))
         }
         rows.sort { $0.bytes > $1.bytes }
-        if let missing = result.unexplainedBytes, let total = result.writtenBytes, Double(missing) >= 0.02 * Double(total) {
-            rows.append(Entry(name: "Not matched to an app", bytes: missing, detail: Readable.percent(Double(missing) / Double(total)), note: nil,
+        if let missing = result.unexplainedBytes, let total = result.writtenBytes, let share = Self.unmatchedShare(missing: missing, total: total) {
+            rows.append(Entry(name: "Not matched to an app", bytes: missing, detail: Readable.percent(share), note: nil,
                               icon: SourceIcon(bundle: nil, category: .other, kind: .system), tint: Style.rest))
         }
         return rows
@@ -185,6 +190,7 @@ struct TimelineChart: View {
         let id: String
         let point: Investigation.Point
         let name: String
+        let bytes: UInt64
         let from: Double, to: Double
     }
 
@@ -220,18 +226,35 @@ struct TimelineChart: View {
         return palette.leaders + ((result.swapBytes ?? 0) > 0 ? [Palette.swapping] : []) + [Palette.other]
     }
 
+    // App counters cover every disk. If they exceed the SSD, its breakdown is unknown.
+    private static func exceedsSSD(_ point: Investigation.Point) -> Bool {
+        var remaining = point.writtenBytes
+        for source in point.sources {
+            if source.writtenBytes > remaining { return true }
+            remaining -= source.writtenBytes
+        }
+        return point.swapBytes > remaining
+    }
+
+    static func parts(_ point: Investigation.Point, leaders: [String]) -> [(String, UInt64)] {
+        if exceedsSSD(point) { return [("SSD total", point.writtenBytes)] }
+        var parts = leaders.map { name in (name, point.sources.first { $0.name == name }?.writtenBytes ?? 0) }
+        parts.append((Palette.swapping, point.swapBytes))
+        let named = parts.reduce(0) { $0 + $1.1 }
+        parts.append((Palette.other, point.writtenBytes > named ? point.writtenBytes - named : 0))
+        return parts
+    }
+
     private var segments: [Segment] {
         let palette = Palette(result)
         return points.flatMap { point -> [Segment] in
-            var parts = palette.leaders.map { name in (name, point.sources.first { $0.name == name }?.writtenBytes ?? 0) }
-            parts.append((Palette.swapping, point.swapBytes))
-            let named = parts.reduce(0) { $0 + $1.1 }
-            parts.append((Palette.other, point.writtenBytes > named ? point.writtenBytes - named : 0))
+            let parts = Self.parts(point, leaders: palette.leaders)
             var base = 0.0
             return parts.compactMap { name, bytes in
                 guard bytes > 0 else { return nil }
-                defer { base += height(bytes, point) }
-                return Segment(id: "\(point.start.timeIntervalSince1970)\(name)", point: point, name: name, from: base, to: base + height(bytes, point))
+                let from = base
+                base += height(bytes, point)
+                return Segment(id: "\(point.start.timeIntervalSince1970)\(name)", point: point, name: name, bytes: bytes, from: from, to: base)
             }
         }
     }
@@ -264,7 +287,7 @@ struct TimelineChart: View {
                     .foregroundStyle(palette.color(segment.name))
                     .opacity(hovered == nil || hovered?.start == segment.point.start ? 1 : 0.45)
                     .accessibilityLabel("\(readable.time(segment.point.start)), \(segment.name)")
-                    .accessibilityValue(Readable.bytes(UInt64((segment.to - segment.from) * (block == nil ? 1e6 * segment.point.end.timeIntervalSince(segment.point.start) : 1e9))))
+                    .accessibilityValue(Readable.bytes(segment.bytes))
                 }
             }
             .chartXScale(domain: result.start...max(result.end, result.start.addingTimeInterval(60)))
@@ -302,6 +325,9 @@ struct TimelineChart: View {
                 }
             }
             .font(.caption).foregroundStyle(Style.muted).accessibilityHidden(true)
+            if points.contains(where: { Self.exceedsSSD($0) }) {
+                Text("Where app totals exceed SSD writes, the bar shows the SSD total without a breakdown.").font(.caption).foregroundStyle(Style.muted)
+            }
             if !gaps.isEmpty {
                 Text("Shaded: asleep or recorded without detail. Any writes then still count in the total.").font(.caption).foregroundStyle(Style.muted)
             }
@@ -317,6 +343,7 @@ struct TimelineChart: View {
         }
         var names = point.sources.prefix(2).map { "\($0.name) \(Readable.bytes($0.writtenBytes))" }
         if point.swapBytes > 0 { names.append("swapping \(Readable.bytes(point.swapBytes))") }
+        if Self.exceedsSSD(point) { names = ["SSD breakdown unavailable"] }
         let time = point.end.timeIntervalSince(point.start) > 90 ? readable.range(point.start, point.end) : point.start.formatted(date: .omitted, time: .standard)
         return "\(time)  \(Readable.bytes(point.writtenBytes))" + (names.isEmpty ? "" : "  " + names.joined(separator: ", "))
     }

@@ -79,10 +79,7 @@ struct SettingsView: View {
         working = action
         problem = nil
         Task {
-            problem = await control.run(action)
-            // Give launchd a moment before asking who holds the lock.
-            try? await Task.sleep(for: .seconds(2))
-            store.refresh(force: true)
+            problem = await store.changeMonitoring { await control.run(action) }
             working = nil
         }
     }

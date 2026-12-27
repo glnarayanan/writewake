@@ -54,11 +54,12 @@ main() {
     [[ -O $dir && -z $(find "$dir" -maxdepth 0 \( -perm -020 -o -perm -002 \)) ]] ||
         die "$dir must belong to you and not be writable by others."
     [[ ! -L $target ]] || die "$target is a symlink, perhaps from Homebrew. Use brew upgrade instead."
-    [[ ! -e $target || -O $target ]] || die "$target belongs to another user."
+    [[ ! -e $target || ( -f $target && -O $target ) ]] || die "$target must be a regular file owned by you."
     # Same-directory rename, so a running watcher keeps its old file and PATH never sees half a binary.
     install -m 755 "$work/x/writewake" "$dir/.writewake.new"
     mv -f "$dir/.writewake.new" "$target"
-    echo "Installed $("$target" --version) at $target"
+    [[ $("$target" --version) == "writewake $version" ]] || die "installed version check failed."
+    echo "Installed writewake $version at $target"
 
     case ":$PATH:" in *":$dir:"*) ;; *) echo "Add $dir to PATH, for example: echo 'export PATH=\"$dir:\$PATH\"' >> ~/.zshrc" ;; esac
     command -v smartctl >/dev/null || echo "For SSD health counters, install smartmontools (brew install smartmontools)."

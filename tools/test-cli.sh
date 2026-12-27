@@ -2,6 +2,7 @@
 # Offline integration checks. Every stateful invocation uses a private test directory.
 set -eu -o pipefail
 umask 077
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 bin=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
 reference=
 if [[ $# == 2 ]]; then reference=$(cd "$(dirname "$2")" && pwd -P)/$(basename "$2"); fi
@@ -18,7 +19,9 @@ for command in overview events investigate apps health history top doctor device
     "$bin" help "$command" | cmp - "$work/sub"
     grep -q "writewake $command" "$work/sub"
 done
-[[ $("$bin" --version) == "$("$bin" version)" ]]
+version=$("$bin" --version)
+subcommand=$("$bin" version)
+[[ $version == "writewake "?* && $version == "$subcommand" ]]
 "$bin" capture --version --state "$state" > "$work/out" 2> "$work/error" && exit 1
 "$bin" --state "$state" > "$work/empty"
 grep -q 'no history' "$work/empty"
@@ -81,6 +84,56 @@ SELECT '00000000-0000-4000-8000-000000000001',unixepoch(),json_object(
  'observedProcessWriteBytes','2500000','processes',json_array(),'block',json_array()))
 FROM native_windows;
 SQL
+# Exercise the text renderers without changing the main fixture.
+(
+    state="$work/periods"
+    mkdir "$state"
+    cp "$db" "$state/history.sqlite3"
+    db="$state/history.sqlite3"
+    sqlite3 -bail "$db" <<'SQL'
+DELETE FROM anomalies;
+DELETE FROM measurements;
+UPDATE native_windows SET payload=json_set(payload,'$.activity',json_object(
+  'ends',json_array(30,60),'awake',json_array(30,30),'ssd',json_array(0,0),'swap',json_array(0,0),
+  'ssdBytes',0,'swapBytes',0,'attributedBytes',1000000,
+  'sources',json_array(json_object('name','Editor','kind','app','writtenBytes',1000000,'series',json_array(500,500)))));
+SQL
+    "$bin" investigate --last 1h --state "$state" > "$work/idle"
+    grep -q 'Editor' "$work/idle"
+    ! grep -q 'Not matched' "$work/idle" || exit 1
+    sqlite3 "$db" "UPDATE native_windows SET payload=json_set(payload,
+        '$.activity.sources',json_array(),'$.activity.ssd',json_array(1000,1000),
+        '$.activity.swap',json_array(500,500),'$.activity.ssdBytes',2000000,'$.activity.swapBytes',1000000)"
+    "$bin" apps --state "$state" > "$work/swap"
+    grep -q 'Memory swapping' "$work/swap"
+    sqlite3 -bail "$db" <<'SQL'
+WITH RECURSIVE writers(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM writers WHERE i<15)
+UPDATE native_windows SET payload=json_set(payload,
+ '$.activity.swap',json_array(0,0),'$.activity.swapBytes',0,
+ '$.activity.ssd',json_array(7500,7500),'$.activity.ssdBytes',15000000,'$.activity.attributedBytes',15000000,
+ '$.activity.sources',(SELECT json_group_array(json_object('name','App '||i,'kind','app',
+ 'writtenBytes',1000000,'series',json_array(500,500))) FROM writers));
+SQL
+    "$bin" overview --state "$state" > "$work/many"
+    grep -q 'Everything else.*9.00 MB' "$work/many"
+    ! grep -q 'Not matched' "$work/many" || exit 1
+    # A bare end time belongs to the start date or its next calendar day.
+    sqlite3 -bail "$db" <<'SQL'
+DELETE FROM native_windows;
+WITH offsets(s) AS (VALUES(-300),(0),(300),(600)), times(t) AS (
+    SELECT unixepoch('now','start of day','-7 days')+s FROM offsets)
+INSERT INTO measurements(machine,device,source,timestamp,payload)
+SELECT 'fixture','ssd','live',t,json_object('machine','fixture','device','ssd','source','live','boot','fixture',
+ 'time',t*1000,'continuous',t*1000000000,'awake',t*1000000000,
+ 'smart',json_object('exitStatus',0,'warnings',json_array(),'counters',json_object('data_units_written',CAST(t AS TEXT))))
+FROM times ORDER BY t;
+SQL
+    day=$(sqlite3 "$db" "SELECT date(min(timestamp),'unixepoch') FROM measurements")
+    for end in 00:05 00:05:00; do
+        "$bin" investigate --utc --state "$state" --from "$day 23:55" --to "$end" --json |
+            perl -MJSON::PP -0777 -ne 'my $r=decode_json($_); die "wrong midnight range" unless $r->{end}-$r->{start} == 600000'
+    done
+)
 shasum -a 256 "$db" > "$work/before"
 "$bin" overview --details --state "$state" > "$work/human"
 cat "$work/human"

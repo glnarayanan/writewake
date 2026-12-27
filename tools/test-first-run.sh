@@ -71,6 +71,10 @@ perl -MJSON::PP -e '
         next unless $disk->{internalDrive} && $disk->{solidState} && defined $disk->{id};
         die "missing fixture reading" unless $first->{smart}{$disk->{bsdName}} && $doc->{smart}{$disk->{bsdName}};
     }
+    if (!keys %{$doc->{smart}} || !length(ids($a))) {
+        print "SKIP positive identity and SMART checks (no eligible device)\n";
+        exit 0;
+    }
     print "PASS stable IDs ",scalar(grep { defined $_->{id} } @$a),
         ", synthetic SMART readings ", scalar(keys %{$doc->{smart}}),"\n";
 ' "$work/first" "$work/stored" "$work/disks" "$work/repeated"

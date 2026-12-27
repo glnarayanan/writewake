@@ -705,9 +705,22 @@ private func investigate(_ insights: Insights, target: String?, from: String?, t
     if from != nil || to != nil {
         guard let from else { throw WritewakeError("Supply --from with --to") }
         let start = try date(from)
-        var end = try to.map(date) ?? insights.now
-        // 23:00 to 01:00 crosses midnight.
-        if end <= start, let to, to.contains(":"), to.count == 5 { end = end.addingTimeInterval(86400) }
+        let end: Date
+        if let to, to.wholeMatch(of: /[0-9]{1,2}:[0-9]{2}(:[0-9]{2})?/) != nil {
+            let parts = to.split(separator: ":").compactMap { Int($0) }
+            var clock = DateComponents()
+            clock.hour = parts[0]
+            clock.minute = parts[1]
+            clock.second = parts.count == 3 ? parts[2] : 0
+            let calendar = insights.readable.calendar
+            guard let next = calendar.nextDate(after: start, matching: clock, matchingPolicy: .strict),
+                  let tomorrow = calendar.date(byAdding: .day, value: 1, to: start), next <= tomorrow else {
+                throw WritewakeError("Invalid end time for this period")
+            }
+            end = next
+        } else {
+            end = try to.map(date) ?? insights.now
+        }
         return try insights.investigate(from: start, to: end)
     }
     let target = target ?? "latest"

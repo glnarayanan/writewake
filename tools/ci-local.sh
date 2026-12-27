@@ -1,5 +1,5 @@
 #!/bin/bash
-# Release gate for a maintainer's Apple silicon Mac. Offline fixtures only. No install or service operations.
+# Release gate for a maintainer's Apple silicon Mac. Isolated state, native enumeration and synthetic SMART data. No install or service operations.
 # Optional: WRITEWAKE_PREVIOUS=PATH/writewake runs the upgrade test. WRITEWAKE_RESOURCE_TEST=1 runs the resource replay.
 set -euo pipefail
 umask 077
@@ -38,6 +38,7 @@ scripts=()
 while IFS= read -r script; do scripts+=("${script#tools/}"); done < <(git ls-files 'tools/*.sh')
 for script in "${scripts[@]}"; do bash -n "tools/$script"; done
 bash tools/test-install.sh
+bash tools/test-coalition.sh
 if command -v shellcheck > /dev/null; then (cd tools && shellcheck -x -s bash -S warning "${scripts[@]}"); else skipped+=('ShellCheck (not installed)'); fi
 
 step 'CLI integration'

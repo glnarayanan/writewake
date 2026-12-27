@@ -14,6 +14,7 @@ let package = Package(
         .target(name: "CProcess"),
         .target(name: "WritewakeCore", dependencies: ["CSQLite", "CProcess"]),
         .executableTarget(name: "WritewakeCLI", dependencies: ["WritewakeCore"]),
-        .testTarget(name: "WritewakeCoreTests", dependencies: ["WritewakeCore"])
+        .testTarget(name: "WritewakeCoreTests", dependencies: ["WritewakeCore"]),
+        .testTarget(name: "WritewakeCLITests", dependencies: ["WritewakeCLI", "WritewakeCore"])
     ]
 )

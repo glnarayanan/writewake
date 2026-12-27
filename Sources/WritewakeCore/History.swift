@@ -728,16 +728,24 @@ public final class History {
             """) { query in
             guard sqlite3_bind_double(query, 1, cutoff.timeIntervalSince1970) == SQLITE_OK else { throw Self.error(db) }
             var output: [(String, String)] = []
-            while sqlite3_step(query) == SQLITE_ROW {
-                output.append((Self.string(query), sqlite3_column_text(query, 1).map { String(cString: $0) } ?? ""))
+            while true {
+                switch sqlite3_step(query) {
+                case SQLITE_ROW:
+                    output.append((Self.string(query), sqlite3_column_text(query, 1).map { String(cString: $0) } ?? ""))
+                case SQLITE_DONE: return output
+                default: throw Self.error(db)
+                }
             }
-            return output
         }
         for (machine, device) in series {
             let key = "smart_rollup:" + machine + ":" + device
             let mark = try Self.statement(db, "SELECT value FROM metadata WHERE key=?") { query -> Double in
                 try Self.bind(query, 1, key)
-                return sqlite3_step(query) == SQLITE_ROW ? Double(Self.string(query)) ?? -.infinity : -.infinity
+                switch sqlite3_step(query) {
+                case SQLITE_ROW: return Double(Self.string(query)) ?? -.infinity
+                case SQLITE_DONE: return -.infinity
+                default: throw Self.error(db)
+                }
             }
             let rows: [(id: Int64, sample: StorageSample)] = try Self.statement(db, """
                 SELECT id,payload FROM measurements WHERE machine=? AND device=? AND source='live'

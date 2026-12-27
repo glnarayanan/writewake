@@ -25,13 +25,14 @@ private func event(_ id: String, end: Date, ongoing: Bool = false) -> ActivityEv
                   topSources: ["Example Browser", "Example Sync"], alerts: 0)
 }
 
-private func page(events: [ActivityEvent], state: MonitorStatus.State = .running, health: SSDHealth.Level = .good, now: Date) -> Page {
+private func page(events: [ActivityEvent], state: MonitorStatus.State = .running, health: SSDHealth.Level = .good, now: Date,
+                  swap: UInt64 = 0, total: UInt64? = nil, apps: [AppUsage] = []) -> Page {
     let monitor = MonitorStatus(state: state, lastSaved: now, awakeSecondsSinceSave: 0, problem: nil)
     let condition = SSDHealth(level: health, headline: "", reasons: health == .good ? [] : ["The SSD reports a warning."], model: nil,
                               checked: now, lifetimeWrittenBytes: nil, percentageUsed: nil, temperature: nil, averageDailyBytes: nil, yearsToRepeatLifetime: nil)
-    let overview = Overview(asOf: now, monitor: monitor, health: condition, last24HoursBytes: nil, todayBytes: nil, usualByNowBytes: nil,
-                            usualDayBytes: nil, level: .typical, verdict: "", days: [], apps: [], explainedShare: nil, includesOtherDisks: false,
-                            undatedBytes: nil, undatedSince: nil, swapBytes: 0, events: events)
+    let overview = Overview(asOf: now, monitor: monitor, health: condition, last24HoursBytes: total, todayBytes: nil, usualByNowBytes: nil,
+                            usualDayBytes: nil, level: .typical, verdict: "", days: [], apps: apps, explainedShare: nil, includesOtherDisks: false,
+                            undatedBytes: nil, undatedSince: nil, swapBytes: swap, events: events)
     return Page(overview: overview, days: [], events: events, apps: [], since: nil)
 }
 
@@ -86,9 +87,8 @@ private func page(events: [ActivityEvent], state: MonitorStatus.State = .running
     let folder = try directory()
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = Store(directory: folder)
-    func settle() async { while store.refreshed == nil { try? await Task.sleep(for: .milliseconds(5)) } }
     store.refresh()
-    await settle()
+    try await settle(store)
     guard case .empty = store.phase else { Issue.record("Expected an empty state"); return }
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
 
@@ -96,7 +96,7 @@ private func page(events: [ActivityEvent], state: MonitorStatus.State = .running
     #expect(FileManager.default.createFile(atPath: file.path, contents: bytes, attributes: [.posixPermissions: 0o600]))
     let damaged = Store(directory: folder)
     damaged.refresh()
-    while damaged.refreshed == nil { try await Task.sleep(for: .milliseconds(5)) }
+    try await settle(damaged)
     guard case .failed = damaged.phase else { Issue.record("Expected a failure"); return }
     #expect(try Data(contentsOf: file) == bytes)
 }
@@ -115,10 +115,98 @@ private func page(events: [ActivityEvent], state: MonitorStatus.State = .running
 }
 
 /// The key words lean only when the sentence has them, and the words themselves never change.
-@Test func headlinesKeepTheirWords() {
+@MainActor @Test func headlinesKeepTheirWords() {
     let styled = Headline.styled("Much higher than usual today", emphasis: "Much higher", size: 20)
     #expect(String(styled.characters) == "Much higher than usual today")
     #expect(styled.runs.count == 2)
     #expect(Headline.styled("Learning what is normal", emphasis: "higher", size: 20).runs.count == 1)
     #expect(Headline.styled("No writes yet", emphasis: nil, size: 20).runs.count == 1)
+}
+
+@MainActor @Test func anIdleSSDHasNoUnmatchedPercentage() {
+    #expect(InvestigationPage.unmatchedShare(missing: 0, total: 0) == nil)
+    #expect(InvestigationPage.unmatchedShare(missing: 1, total: 100) == nil)
+    #expect(InvestigationPage.unmatchedShare(missing: 2, total: 100) == 0.02)
+}
+
+@MainActor private func settle(_ store: Store) async throws {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while store.refreshed == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    try #require(store.refreshed != nil)
+}
+
+@MainActor @Test func swapAloneAppearsInThePanel() {
+    let overview = page(events: [], now: midnight, swap: 163_840_000).overview
+    #expect(GlanceWriters.rows(overview).map(\.name) == [Palette.swapping])
+}
+
+@MainActor @Test func theChartNeverAssignsOtherDiskBytesToTheSSD() {
+    let point = Investigation.Point(start: midnight, end: midnight.addingTimeInterval(30), awakeSeconds: 30,
+                                    writtenBytes: 2_000_000_000, swapBytes: 500_000_000,
+                                    sources: [.init(name: "Finder", writtenBytes: 3_000_000_000)], slept: false)
+    let parts = TimelineChart.parts(point, leaders: ["Finder"])
+    #expect(parts.reduce(UInt64(0)) { $0 + $1.1 } == point.writtenBytes)
+    #expect(!parts.contains { $0.0 == "Finder" })
+
+    let balanced = Investigation.Point(start: midnight, end: midnight.addingTimeInterval(30), awakeSeconds: 30,
+                                       writtenBytes: 4_000_000_000, swapBytes: point.swapBytes, sources: point.sources, slept: false)
+    let breakdown = TimelineChart.parts(balanced, leaders: ["Finder"])
+    #expect(breakdown.map(\.1) == [3_000_000_000, 500_000_000, 500_000_000])
+}
+
+@MainActor @Test func theStatusLabelDistinguishesMissingMeasurementsFromZero() {
+    let label = AppDelegate.statusLabel(page(events: [], now: midnight).overview)
+    #expect(label.contains("No data"))
+    #expect(!label.contains("0 B"))
+}
+
+@MainActor @Test func refreshingTheSameAppInvalidatesItsDetails() async throws {
+    let folder = try directory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = Store(directory: folder)
+    let view = AppView(store: store, navigator: Navigator(), name: "Finder")
+    let before = view.loadKey
+    store.refresh()
+    try await settle(store)
+    #expect(view.loadKey != before)
+}
+
+@MainActor @Test func damagedHistoryDoesNotMeanNoWritesForAnApp() async throws {
+    let folder = try directory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = Store(directory: folder)
+    #expect(try await store.app("Finder") == nil)
+    #expect(FileManager.default.createFile(atPath: folder.path + "/history.sqlite3", contents: Data(repeating: 65, count: 8192),
+                                           attributes: [.posixPermissions: 0o600]))
+    await #expect(throws: (any Error).self) { try await store.app("Finder") }
+}
+
+@MainActor @Test func startingMonitoringRequestsFreshStatus() async throws {
+    let folder = try directory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = Store(directory: folder)
+    var started = false
+    let failure = await store.changeMonitoring { started = true; return nil }
+    #expect(started && failure == nil)
+    try await settle(store)
+    guard case .empty = store.phase else { Issue.record("Expected a fresh read of the empty history"); return }
+}
+
+@MainActor @Test func hiddenWritersStayMatchedWhenThePanelTruncates() {
+    let apps = (1...12).map {
+        AppUsage(name: "Writer \($0)", kind: .app, category: .other, note: nil, bundle: nil, writtenBytes: 100,
+                 typicalDayBytes: nil, daysSeen: 1, firstSeen: midnight, lastSeen: midnight)
+    }
+    var overview = page(events: [], now: midnight, total: 1500, apps: apps).overview
+    overview.hiddenWriterBytes = 300
+    let rows = GlanceWriters.rows(overview)
+    #expect(rows.count <= 5)
+    #expect(rows.reduce(UInt64(0)) { $0 + $1.bytes } == 1500)
+    #expect(rows.last?.name == Palette.other)
+    #expect(!rows.contains { $0.name == GlanceWriters.unmatched })
+
+    overview.hiddenWriterBytes = 100
+    let partial = GlanceWriters.rows(overview)
+    #expect(partial.count == 5 && partial.last?.name == GlanceWriters.unmatched && partial.last?.bytes == 200)
+    #expect(partial.reduce(UInt64(0)) { $0 + $1.bytes } == 1500)
 }

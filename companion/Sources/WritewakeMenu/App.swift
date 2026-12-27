@@ -99,7 +99,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         let bytes = choice == .today ? overview?.todayBytes : choice == .day ? overview?.last24HoursBytes : nil
         button.title = bytes.map { " " + Self.compact($0) } ?? ""
         button.toolTip = overview.map { "\($0.verdict). \($0.monitor.headline)." }
-        button.setAccessibilityLabel("writewake" + (overview.map { ", \(Readable.bytes($0.todayBytes ?? 0)) written today, \($0.verdict)" } ?? ""))
+        button.setAccessibilityLabel(Self.statusLabel(overview))
+    }
+
+    static func statusLabel(_ overview: Overview?) -> String {
+        guard let overview else { return "writewake" }
+        let today = overview.todayBytes.map { Readable.bytes($0) + " written today" } ?? "No data today"
+        return "writewake, \(today), \(overview.verdict)"
     }
 
     /// Fewer digits than elsewhere, so the menu bar does not shift with every update.
