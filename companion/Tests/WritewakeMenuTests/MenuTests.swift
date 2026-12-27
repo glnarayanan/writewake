@@ -47,7 +47,6 @@ private func page(events: [ActivityEvent], state: MonitorStatus.State = .running
     #expect(Notifier.pending(page(events: [fresh, old], now: now), lastEvent: second.event, lastProblem: nil).messages.isEmpty)
     // A period still under way waits until it ends.
     #expect(Notifier.pending(page(events: [event("3", end: now, ongoing: true), fresh], now: now), lastEvent: "2", lastProblem: nil).messages.isEmpty)
-    // Yesterday's burst, first seen after a long absence, is not worth an interruption.
     #expect(Notifier.pending(page(events: [old], now: now), lastEvent: "0", lastProblem: nil).messages.isEmpty)
 }
 

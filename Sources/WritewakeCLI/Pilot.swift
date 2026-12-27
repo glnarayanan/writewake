@@ -96,8 +96,7 @@ final class PilotSession {
 
     @discardableResult
     func observeWake() -> Bool {
-        let timestamp = now
-        return health.observeWake(at: timestamp)
+        health.observeWake(at: now)
     }
 
     func save() throws {

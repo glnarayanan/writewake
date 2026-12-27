@@ -241,7 +241,6 @@ public final class History {
                       source TEXT NOT NULL, timestamp REAL NOT NULL, payload BLOB NOT NULL,
                       UNIQUE(machine, device, source, timestamp));
                     CREATE INDEX IF NOT EXISTS history_by_time ON measurements(timestamp);
-                    PRAGMA user_version=1;
                     """)
             case 1, 2, 3, 4, 5, 6: break
             default: throw WritewakeError("Unsupported history schema version \(version)")
@@ -250,14 +249,12 @@ public final class History {
                 try Self.execute(connection, """
                     CREATE TABLE IF NOT EXISTS anomalies(
                       id TEXT PRIMARY KEY, timestamp REAL NOT NULL, payload BLOB NOT NULL);
-                    PRAGMA user_version=2;
                     """)
             }
             if version < 3 {
                 try Self.execute(connection, """
                     CREATE TABLE IF NOT EXISTS native_windows(
                       id INTEGER PRIMARY KEY, timestamp REAL NOT NULL, payload BLOB NOT NULL);
-                    PRAGMA user_version=3;
                     """)
             }
             if version < 4 {
@@ -271,7 +268,6 @@ public final class History {
                     CREATE INDEX IF NOT EXISTS attempts_by_time ON capture_attempts(timestamp);
                     CREATE INDEX IF NOT EXISTS window_by_time ON native_windows(timestamp);
                     CREATE INDEX IF NOT EXISTS anomaly_by_time ON anomalies(timestamp);
-                    PRAGMA user_version=4;
                     """)
             }
             if version < 5 {
@@ -400,16 +396,11 @@ public final class History {
             """) { query in
             try Self.bind(query, 1, measurement.machine)
             try Self.bind(query, 2, measurement.device)
-            guard try Self.bindAndMatch(query, measurement, payload: payload) else { return false }
-            return true
+            try Self.bind(query, 3, measurement.source)
+            guard sqlite3_bind_double(query, 4, measurement.time.timeIntervalSince1970) == SQLITE_OK,
+                  sqlite3_step(query) == SQLITE_ROW else { return false }
+            return payload == Self.blob(query)
         }
-    }
-
-    private static func bindAndMatch(_ query: OpaquePointer, _ measurement: StorageSample, payload: Data) throws -> Bool {
-        try bind(query, 3, measurement.source)
-        guard sqlite3_bind_double(query, 4, measurement.time.timeIntervalSince1970) == SQLITE_OK,
-              sqlite3_step(query) == SQLITE_ROW else { return false }
-        return payload == blob(query)
     }
 
     public func read(device: String? = nil) throws -> [StorageSample] {

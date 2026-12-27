@@ -1,5 +1,3 @@
-import Foundation
-
 public enum SourceCategory: String, Codable, Sendable {
     case memory, indexing, backup, sync, updates, browser, photos, logging, fileSystem = "file-system", security, other
 }

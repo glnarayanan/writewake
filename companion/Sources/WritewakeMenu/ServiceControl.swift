@@ -1,5 +1,4 @@
 import Foundation
-import WritewakeCore
 
 /// Starts and stops the Homebrew watcher when the person asks. The companion adds no service of its own.
 struct ServiceControl: Sendable {

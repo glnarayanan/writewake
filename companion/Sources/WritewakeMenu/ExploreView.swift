@@ -246,7 +246,7 @@ struct AppView: View {
                 }
         } content: {
                 if let note = page.usage.note { Text(note) }
-                DayChart(days: DayBytes.span(page.days, until: Date()), usual: page.usage.typicalDayBytes, tint: Style.first, height: 160,
+                DayChart(days: DayBytes.span(page.days, until: Date()), usual: page.usage.typicalDayBytes, height: 160,
                          title: "Written each day") { navigator.place = .period(.day($0)) }
                 if !page.events.isEmpty {
                     LabeledSection(title: "Busy periods it led") {

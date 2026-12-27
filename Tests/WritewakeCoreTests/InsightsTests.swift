@@ -6,7 +6,6 @@ import Testing
 /// thirty-second driver points with sources.
 final class Lab {
     static let zone = TimeZone(identifier: "UTC")!
-    /// Midnight at the start of a Thursday.
     static let midnight = Date(timeIntervalSince1970: 1_800_057_600)
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let history: History

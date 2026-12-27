@@ -79,16 +79,6 @@ func measure(_ history: History, devices: [Device], provider: SmartctlProvider?,
     return measurements
 }
 
-func collect(_ history: History, devices: [Device], provider: SmartctlProvider?, nativeWindow: NativeWindow? = nil,
-                     expectedInterval: Double? = nil, system: SystemMetrics = NativeCollectors.system()) throws -> [StorageSample] {
-    let measurements = measure(history, devices: devices, provider: provider, system: system, expectedInterval: expectedInterval)
-    guard !measurements.isEmpty || nativeWindow != nil else {
-        throw WritewakeError("No internal SSD with unambiguous hardware identity was discovered")
-    }
-    try history.append(measurements, nativeWindow: nativeWindow)
-    return measurements
-}
-
 private func show(_ reports: [DeviceReport], status: Bool) {
     if reports.isEmpty { Terminal.line("No matching measurements") }
     for row in reports {
@@ -376,8 +366,12 @@ private func run() throws {
     case "sample":
         try args.done()
         let history = try openHistory()
-        let rows = try collect(history, devices: NativeCollectors.devices(salt: history.salt),
-                               provider: SmartctlProvider.discover().map(SmartctlProvider.init))
+        let rows = measure(history, devices: try NativeCollectors.devices(salt: history.salt),
+                           provider: SmartctlProvider.discover().map(SmartctlProvider.init), system: NativeCollectors.system())
+        guard !rows.isEmpty else {
+            throw WritewakeError("No internal SSD with unambiguous hardware identity was discovered")
+        }
+        try history.append(rows)
         if json { try emit(rows) }
         else {
             for row in rows {

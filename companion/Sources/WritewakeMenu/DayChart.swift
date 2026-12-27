@@ -29,7 +29,6 @@ struct DayBytes: Sendable, Identifiable {
 struct DayChart: View {
     let days: [DayBytes]
     var usual: UInt64?
-    var tint: Color = Style.first
     var height: CGFloat = 84
     var title: String?
     let open: (Date) -> Void
@@ -46,7 +45,7 @@ struct DayChart: View {
             Chart {
                 ForEach(days) { item in
                     BarMark(x: .value("Day", item.day, unit: .day), y: .value("Written", Double(item.bytes) / 1e9), width: .ratio(0.72))
-                        .foregroundStyle(tint.opacity(item.day == hovered ? 1 : item.day == days.last?.day ? 0.85 : 0.4))
+                        .foregroundStyle(Style.first.opacity(item.day == hovered ? 1 : item.day == days.last?.day ? 0.85 : 0.4))
                         .cornerRadius(3)
                         .accessibilityLabel(item.day.formatted(.dateTime.weekday(.wide).day().month()))
                         .accessibilityValue(Readable.bytes(item.bytes))

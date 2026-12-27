@@ -92,7 +92,6 @@ public final class Insights {
     let windows: [NativeWindow]
     let slices: [Slice]
     let marks: [IncidentReference]
-    let lookbackDays: Int
     private(set) public lazy var events: [ActivityEvent] = buildEvents()
     private(set) public lazy var days: [DayUsage] = ActivityBuilder.days(slices, calendar: readable.calendar)
 
@@ -101,7 +100,6 @@ public final class Insights {
         self.history = history
         self.readable = readable
         self.now = now
-        self.lookbackDays = lookbackDays
         let since = now.addingTimeInterval(-Double(lookbackDays) * 86400)
         // Clock changes can save a reading in the future, or a batch that ends before it starts.
         samples = try history.samples(since: since).filter { $0.time <= now.addingTimeInterval(300) }

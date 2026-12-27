@@ -314,9 +314,9 @@ public final class NativeSampler {
         var block: [BlockInterval] = []
         let connected = currentDevices.keys.filter { previousDevices[$0] == nil }.sorted()
         let disconnected = previousDevices.keys.filter { currentDevices[$0] == nil }.sorted()
-        if let lastTime, let lastContinuous, let lastAwake, continuous > lastContinuous, awake >= lastAwake {
-            let elapsed = Double(continuous - lastContinuous) / 1e9
-            let active = Double(awake - lastAwake) / 1e9
+        let elapsed = lastContinuous.flatMap { Self.delta($0, continuous) }.map { Double($0) / 1e9 }
+        let active = lastAwake.flatMap { Self.delta($0, awake) }.map { Double($0) / 1e9 }
+        if let lastTime, let elapsed, elapsed > 0, let active {
             for (id, device) in currentDevices.sorted(by: { $0.key < $1.key }) {
                 guard let old = previousDevices[id],
                       let interval = Self.blockInterval(previous: old, current: device, start: lastTime, end: now,
@@ -324,8 +324,6 @@ public final class NativeSampler {
                 block.append(interval)
             }
         }
-        let elapsed = lastContinuous.flatMap { Self.delta($0, continuous) }.map { Double($0) / 1e9 }
-        let active = lastAwake.flatMap { Self.delta($0, awake) }.map { Double($0) / 1e9 }
         let slept = elapsed.flatMap { elapsed in active.map { elapsed - $0 > 2 } }
         let swap = system?.vm["swapouts"]
         let swapDelta = Self.delta(lastSwapOutPages, swap)
