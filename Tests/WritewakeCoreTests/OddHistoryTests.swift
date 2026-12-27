@@ -131,7 +131,26 @@ import Testing
     #expect(mixed.unexplainedBytes! > 390_000_000 && mixed.unexplainedBytes! < 410_000_000)
     #expect(mixed.timeline.count == 11)
     #expect(mixed.timeline.prefix(10).allSatisfy { $0.sources.first?.name == "Safari" && $0.awakeSeconds == 30 })
+    #expect(mixed.timeline.prefix(10).allSatisfy { !$0.exceedsSSD && $0.sources.first?.writtenBytes == $0.writtenBytes })
     #expect(mixed.timeline.reduce(0) { $0 + $1.writtenBytes } == mixed.writtenBytes)
+}
+
+@Test func smallDriverReadingCannotManufactureASpike() throws {
+    let lab = try Lab()
+    let start = Lab.at(1, 9), end = Lab.at(1, 9, 10)
+    try lab.stretch(from: start, bytes: 512_000, timeline: false)
+    try lab.stretch(from: Lab.at(1, 9, 5), bytes: 0, timeline: false)
+    let frames = (0..<10).map { index -> NativeFrame in
+        let from = start.addingTimeInterval(Double(index * 30)), to = from.addingTimeInterval(30)
+        let block = BlockInterval(device: "ssd", start: from, end: to, elapsedSeconds: 30, bytesRead: 0,
+                                  bytesWritten: index == 0 ? 1_000 : 0, readOperations: 0, writeOperations: 1, sleepGap: false)
+        return NativeFrame(time: to, intervalStart: from, coverage: ProcessCoverage(), observedProcessWriteBytes: "0",
+                           processes: [], block: [block], elapsedSeconds: 30, awakeSeconds: 30)
+    }
+    try lab.history.append([], nativeWindow: NativeWindow(frames, cadence: 30))
+    let result = try lab.insights(now: end).investigate(from: start, to: end)
+    #expect(result.timeline.map(\.writtenBytes) == [512_000, 0])
+    #expect(result.peakBytesPerHour == 6_144_000)
 }
 
 @Test func twoDetailedReadingsKeepPartialTiming() throws {
@@ -194,4 +213,39 @@ func attributionNeedsCoalitionReadingsEvenWhenTheSSDIsCovered(intermittent: Bool
     for length in [0, Double.infinity, .nan, .leastNonzeroMagnitude] {
         #expect(result.blocks(of: length).isEmpty)
     }
+}
+
+@Test func aGapCannotBorrowAnotherDrivesTimeline() throws {
+    let lab = try Lab()
+    let start = Lab.at(1, 9), end = Lab.at(1, 9, 20)
+    func gap(_ time: Date, units: String) -> StorageSample {
+        var row = lab.sample(time, counters: ["data_units_written": units])
+        row.device = "other"
+        return row
+    }
+    try lab.history.append([gap(start, units: "0")])
+    // Equal byte totals cannot establish that both drives wrote at the same times.
+    for minute in [0, 5, 10] {
+        try lab.stretch(from: Lab.at(1, 9, minute).addingTimeInterval(30), bytes: 3_072_000_000, sources: [lab.browser(3_072_000_000)])
+    }
+    try lab.history.append([gap(end, units: "18000")])
+    let now = Lab.at(1, 9, 30)
+    let insights = try lab.insights(now: now)
+    let event = try #require(insights.events.first)
+    #expect(try insights.investigate(event).writtenBytes == 9_216_000_000)
+    let result = try insights.investigate(from: start, to: now)
+    #expect(result.end == end)
+    #expect(result.coverage.measuredShare == 2.0 / 3.0)
+    #expect(result.timeline.filter { $0.sources.first?.name == "Safari" }.count == 30)
+    #expect(result.timeline.first?.writtenBytes == 9_216_000_000)
+    #expect(result.timeline.reduce(0) { $0 + $1.writtenBytes } == 18_432_000_000)
+    #expect(result.peakBytesPerHour?.rounded() == 36_864_000_000)
+
+    // Grouping a longer chart must not add the gap to the first half-minute's peak.
+    for minute in stride(from: 20, through: 65, by: 5) {
+        try lab.stretch(from: Lab.at(1, 9, minute), bytes: 512_000_000)
+    }
+    let later = Lab.at(1, 10, 10)
+    let long = try lab.insights(now: later).investigate(from: start, to: later)
+    #expect(long.peakBytesPerHour?.rounded() == 36_864_000_000)
 }

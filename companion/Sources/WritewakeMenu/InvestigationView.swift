@@ -62,10 +62,11 @@ struct InvestigationPage: View {
     private var entries: [Entry] {
         let palette = Palette(result)
         var rows = result.contributors.enumerated().filter { $0.offset < 3 || $0.element.writtenBytes >= (result.writtenBytes ?? 0) / 100 }.map { _, item in
-            Entry(name: item.name, bytes: item.writtenBytes,
+            let label = palette.writerLabel(item.name)
+            return Entry(name: label, bytes: item.writtenBytes,
                   detail: [item.share.map(Readable.percent), item.typicalDayBytes.map { "usually \(Readable.bytes($0)) a day" },
                            item.firstSeenHere ? "not seen before" : nil].compactMap { $0 }.joined(separator: ", "),
-                  note: item.note, icon: SourceIcon(bundle: item.bundle, category: item.category, kind: item.kind), tint: palette.color(item.name))
+                  note: item.note, icon: SourceIcon(bundle: item.bundle, category: item.category, kind: item.kind), tint: palette.color(label))
         }
         if let swap = result.swapBytes, swap > 0 {
             rows.append(Entry(name: Palette.swapping, bytes: swap, detail: result.swapShare.map(Readable.percent) ?? "",
@@ -167,14 +168,31 @@ struct Palette {
     static let total = "SSD total"
     static let other = "Everything else"
     let leaders: [String]
+    private let writers: Set<String>
 
     init(_ result: Investigation) {
         leaders = result.contributors.filter { $0.kind != .kernel }.prefix(2).map(\.name)
+        writers = Set(result.contributors.map(\.name))
     }
+
+    // Synthetic categories and real writers must have distinct labels in the legend.
+    func writerLabel(_ name: String) -> String {
+        guard [Self.total, Self.swapping, Self.other, "Not matched to an app"].contains(name) else { return name }
+        var label = name + " (writer)"
+        while writers.contains(label) { label += " (writer)" }
+        return label
+    }
+
+    var labels: [String] { leaders.map(writerLabel) }
 
     func color(_ name: String) -> Color {
         if name == Self.total { return Style.muted }
-        return name == Self.swapping ? Style.swap : name == leaders.first ? Style.first : name == leaders.dropFirst().first ? Style.second : Style.rest
+        if name == Self.swapping { return Style.swap }
+        switch labels.firstIndex(of: name) {
+        case 0: return Style.first
+        case 1: return Style.second
+        default: return Style.rest
+        }
     }
 }
 
@@ -221,7 +239,7 @@ struct TimelineChart: View {
     var names: [String] {
         let palette = Palette(result)
         let visible = Set(segments.map(\.name))
-        let ordered = palette.leaders + [Palette.swapping, Palette.other, Palette.total]
+        let ordered = palette.labels + [Palette.swapping, Palette.other, Palette.total]
         return ordered.filter(visible.contains)
     }
 
@@ -239,8 +257,10 @@ struct TimelineChart: View {
         return points.flatMap { point -> [Segment] in
             let parts = Self.parts(point, leaders: palette.leaders)
             var base = 0.0
-            return parts.compactMap { name, bytes in
+            return parts.enumerated().compactMap { index, part in
+                let (raw, bytes) = part
                 guard bytes > 0 else { return nil }
+                let name = !point.exceedsSSD && index < palette.leaders.count ? palette.writerLabel(raw) : raw
                 let from = base
                 base += height(bytes, point)
                 return Segment(id: "\(point.start.timeIntervalSince1970)\(name)", point: point, name: name, bytes: bytes, from: from, to: base)

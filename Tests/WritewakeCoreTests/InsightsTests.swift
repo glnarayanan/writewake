@@ -370,3 +370,84 @@ final class Lab {
     let old = try JSONDecoder().decode(Overview.self, from: JSONSerialization.data(withJSONObject: legacy))
     #expect(old.allWriterBytes == 12_288_000)
 }
+
+@Test(arguments: [0, 20_000])
+func measuredBurstSurvivesAnotherDrivesOvernightGap(gapUnits: Int) throws {
+    let lab = try Lab()
+    func row(_ minute: Int, _ drive: String, units: Int) -> StorageSample {
+        var sample = lab.sample(Lab.at(1, 0, minute), counters: ["data_units_written": String(units)])
+        sample.device = drive
+        sample.system?.vm["swapouts"] = UInt64(60 + minute)
+        return sample
+    }
+    var samples = [row(-60, "A", units: 0), row(25, "B", units: 0)]
+    for minute in stride(from: 30, through: 65, by: 5) {
+        if minute == 60 { samples.append(row(minute, "A", units: gapUnits)) }
+        samples.append(row(minute, "B", units: 6_000))
+    }
+    try lab.history.append(samples)
+    let insights = try lab.insights(now: Lab.at(1, 1, 6))
+    let page = insights.overview()
+    #expect(page.todayBytes == 3_072_000_000)
+    #expect(page.last24HoursBytes == UInt64(6_000 + gapUnits) * 512_000)
+    #expect(page.swapBytes == 125 * 16_384)
+    #expect(insights.slices.reduce(0) { $0 + ($1.awake ?? 0) } == 125 * 60)
+    #expect(insights.days.last?.writtenBytes == 3_072_000_000)
+    #expect(insights.events.map(\.writtenBytes) == [3_072_000_000])
+    #expect(insights.events.first?.start == Lab.at(1, 0, 25))
+    #expect(insights.events.first?.end == Lab.at(1, 0, 30))
+}
+
+@Test func staggeredDrivesKeepDistinctPolls() throws {
+    let lab = try Lab()
+    var samples: [StorageSample] = []
+    for poll in [0, 300, 600] {
+        for offset in [0, 6, 12] {
+            let second = poll + offset
+            var row = lab.sample(Lab.at(1, 9).addingTimeInterval(Double(second)),
+                                 counters: ["data_units_written": poll == 0 ? "0" : "2000"])
+            row.device = "ssd-\(offset)"
+            row.system?.vm["swapouts"] = UInt64(second)
+            samples.append(row)
+        }
+    }
+    let slices = ActivityBuilder.slices(samples, windows: [])
+    #expect(slices.map(\.bytes) == [3_072_000_000, 0])
+    #expect(slices.reduce(0) { $0 + ($1.awake ?? 0) } == 612)
+    #expect(slices.reduce(0) { $0 + ($1.swap ?? 0) } == 612 * 16_384)
+    #expect(ActivityBuilder.runs(slices).first?.count == 1)
+}
+
+@Test func aGapStartingDuringABurstKeepsItsOwnBytesAndEndTime() throws {
+    let lab = try Lab()
+    func row(_ minute: Int, _ drive: String, units: Int) -> StorageSample {
+        var sample = lab.sample(Lab.at(1, 9, minute), counters: ["data_units_written": String(units)])
+        sample.device = drive
+        return sample
+    }
+    try lab.history.append([row(0, "A", units: 0), row(2, "B", units: 0), row(5, "A", units: 6_000),
+                            row(10, "A", units: 12_000), row(65, "B", units: 20_000)])
+    let insights = try lab.insights(now: Lab.at(1, 10, 6))
+    #expect(insights.recordedUntil == Lab.at(1, 10, 5))
+    #expect(insights.days.last?.writtenBytes == 32_000 * 512_000)
+    #expect(insights.days.last?.complete == false)
+    #expect(insights.events.map(\.writtenBytes) == [12_000 * 512_000])
+    #expect(insights.events.first?.awakeSeconds == 600)
+}
+
+@Test func unequalDriveSpansKeepTheLongerMeasurement() throws {
+    let lab = try Lab()
+    func row(_ second: Int, _ drive: String, units: Int = 0) -> StorageSample {
+        var sample = lab.sample(Lab.at(1, 9).addingTimeInterval(Double(second)), counters: ["data_units_written": String(units)])
+        sample.device = drive
+        return sample
+    }
+    // The slow drive's counter covers most of the first poll as well as the second.
+    for offset in [0, 1] {
+        let samples = [row(0, "A"), row(offset, "B"), row(300, "A"), row(600 + offset, "B", units: 6_000)]
+        let slices = ActivityBuilder.slices(samples, windows: [])
+        #expect(slices.map(\.bytes) == [3_072_000_000])
+        #expect(slices.first?.awake == Double(600 + offset))
+        #expect(ActivityBuilder.runs(slices).isEmpty)
+    }
+}

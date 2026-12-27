@@ -107,7 +107,7 @@ public final class Insights {
     }
 
     public var recordedSince: Date? { slices.first?.start }
-    public var recordedUntil: Date? { slices.last?.end }
+    public var recordedUntil: Date? { slices.lazy.map(\.end).max() }
     /// Older readings are kept as hourly totals, which can hide a short burst.
     var detailedSince: Date? {
         slices.last { !$0.unmonitored && ($0.awake ?? 0) > 900 }?.end ?? recordedSince
@@ -171,6 +171,7 @@ public final class Insights {
         format.locale = Locale(identifier: "en_US_POSIX")
         format.timeZone = readable.calendar.timeZone
         format.dateFormat = "MMdd-HHmm"
+        let latest = recordedUntil
         return ActivityBuilder.runs(slices).map { run in
             let start = run.first!.activeStart, end = run.last!.end
             var id = format.string(from: start)
@@ -183,7 +184,7 @@ public final class Insights {
                 // Seconds of awake time do not support a rate worth quoting.
                 peakBytesPerHour: run.filter { ($0.awake ?? 0) >= 60 }.compactMap(\.bytesPerHour).max(),
                 afterWake: woke(before: start),
-                ongoing: run.endIndex == slices.endIndex && now.timeIntervalSince(end) < 1200 && monitor.state == .running,
+                ongoing: end == latest && now.timeIntervalSince(end) < 1200 && monitor.state == .running,
                 topSources: usage(from: run.first!.start, to: end).rows
                     .filter { $0.kind != .kernel }.prefix(3).map(\.title),
                 alerts: marks.count { $0.time > start && $0.time <= end.addingTimeInterval(60) })
@@ -411,7 +412,7 @@ public final class Insights {
         if let errors = number("media_errors"), errors > 0 { reasons.append("The SSD has recorded \(errors) media errors.") }
         let level: SSDHealth.Level = !reasons.isEmpty ? .attention : smart.passed == true ? .good : .unknown
         let lifetime = smart.lifetimeWriteBytes.flatMap(UInt64.init)
-        let first = slices.first?.start, last = slices.last?.end
+        let first = recordedSince, last = recordedUntil
         var average: Double?
         if let first, let last, last.timeIntervalSince(first) >= 3 * 86400 {
             average = Double(slices.reduce(0) { $0 + $1.bytes }) / (last.timeIntervalSince(first) / 86400)

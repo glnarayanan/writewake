@@ -216,7 +216,8 @@ extension Insights {
                 && min($0.end, to).timeIntervalSince(max($0.start, from)) < 0.5 * $0.end.timeIntervalSince($0.start)
         }
         let eligible = slices.filter { slice in
-            slice.end > from && slice.start < to && !elsewhere.contains { $0.start == slice.start && $0.end == slice.end }
+            slice.end > from && slice.start < to && (!slice.unmonitored || (event == nil
+                && !elsewhere.contains { $0.start == slice.start && $0.end == slice.end }))
         }
         let inside = eligible.filter { $0.anchor >= from && $0.anchor <= to }
         // A short period can fall inside one longer stretch.
@@ -229,11 +230,12 @@ extension Insights {
         }
         // Short measurements win when they cover the period. Otherwise the SSD counter does.
         let precise = points.reduce(0) { $0 + $1.awake }
-        let fine = precise > 0 && precise >= 0.9 * needed
+        let fine = precise > 0 && precise >= 0.9 * needed && !touching.contains(where: \.unmonitored)
         let useSlices = !fine && !touching.isEmpty
         // Whole readings can reach past the period. App detail must then cover the same minutes as the total.
         var evidence = (from: from, to: to)
-        if event == nil, useSlices, let first = touching.map(\.start).min(), let last = touching.map(\.end).max(), first < last {
+        let latest = touching.lazy.map(\.end).max()
+        if event == nil, useSlices, let first = touching.first?.start, let last = latest, first < last {
             evidence = (first, last)
             (points, detailed) = try self.points(from: first, to: last)
         }
@@ -248,12 +250,12 @@ extension Insights {
         let swap = min(measured, swaps.reduce(0) { $0 + ($1 ?? 0) })
         // A coarse total can reach well past the edges. Then name the period it really covers.
         var wider: ClosedRange<Date>?
-        if event == nil, useSlices, let first = touching.first?.activeStart, let last = touching.last?.end,
+        if event == nil, useSlices, let first = touching.first?.activeStart, let last = latest,
            max(0, from.timeIntervalSince(first)) + max(0, last.timeIntervalSince(to)) > 0.1 * to.timeIntervalSince(from) {
             wider = first...max(first, last)
         }
         let start = event?.start ?? wider?.lowerBound ?? max(from, (useSlices ? touching.first?.start : points.first?.start) ?? from)
-        let end = wider?.upperBound ?? min(to, (useSlices ? touching.last?.end : points.last?.end) ?? to)
+        let end = wider?.upperBound ?? min(to, (useSlices ? latest : points.last?.end) ?? to)
         // Nothing measured is different from nothing written.
         let hasData = !touching.isEmpty || !points.isEmpty
 
@@ -298,7 +300,8 @@ extension Insights {
 
         let exact = timeline(points: points, slices: useSlices ? touching : [])
         let timeline = Self.bucketed(exact, limit: 120)
-        let peak = timeline.filter { $0.awakeSeconds >= 10 }.max {
+        // A display bucket may also contain untimed bytes from a different drive.
+        let peak = exact.filter { $0.awakeSeconds >= 10 }.max {
             Double($0.writtenBytes) / $0.awakeSeconds < Double($1.writtenBytes) / $1.awakeSeconds
         }
         let usual = baseline(outside: from, to)
@@ -421,8 +424,11 @@ extension Insights {
         let half = exact.reduce(0) { $0 + $1.awakeSeconds } / 2
         let resolution = exact.map(\.awakeSeconds).sorted().first { passed += $0; return passed >= half } ?? 0
         let wall = max(1, to.timeIntervalSince(from))
-        let measuredWall = touching.reduce(0) { total, slice in
-            total + max(0, min(slice.end, to).timeIntervalSince(max(slice.start, from)))
+        // A gap on one drive can enclose a measured interval on another.
+        var through = from, measuredWall = 0.0
+        for slice in touching {
+            measuredWall += max(0, min(slice.end, to).timeIntervalSince(max(slice.start, through)))
+            through = max(through, slice.end)
         }
         return Investigation(
             eventID: event?.id, start: start, end: end, awakeSeconds: awake, writtenBytes: hasData ? measured : nil,
@@ -448,21 +454,30 @@ extension Insights {
         func output(_ point: Point, bytes: UInt64) -> Investigation.Point {
             let rows = Self.separatingSwap(point.rows, swap: point.swap ?? 0)
             let named = rows.reduce(UInt128(point.swap ?? 0)) { $0 + UInt128($1.bytes) }
+            // When SMART rounding alone puts the writers over budget, reduce their chart
+            // shares proportionally. Carry fractional bytes to keep the stack exact.
+            var remainder: UInt128 = 0
+            func portion(_ amount: UInt64) -> UInt64 {
+                guard named > bytes, named <= point.bytes else { return amount }
+                let product = UInt128(amount) * UInt128(bytes) + remainder
+                remainder = product % named
+                return UInt64(product / named)
+            }
             return .init(start: point.slept ? max(point.start, point.end.addingTimeInterval(-point.awake)) : point.start, end: point.end,
-                  awakeSeconds: point.awake, writtenBytes: bytes, swapBytes: point.swap ?? 0,
-                  sources: rows.prefix(4).map { .init(name: $0.title, writtenBytes: $0.bytes) },
-                  slept: point.slept, containsOverage: named > point.bytes)
+                         awakeSeconds: point.awake, writtenBytes: bytes, swapBytes: portion(point.swap ?? 0),
+                         sources: rows.prefix(4).map { .init(name: $0.title, writtenBytes: portion($0.bytes)) },
+                         slept: point.slept, containsOverage: named > point.bytes)
         }
         guard !slices.isEmpty else { return points.map { output($0, bytes: $0.bytes) } }
         var result: [Investigation.Point] = []
         for slice in slices {
-            let inside = points.filter { $0.middle >= slice.start && $0.middle < slice.end }
+            let inside = slice.unmonitored ? [] : points.filter { $0.middle >= slice.start && $0.middle < slice.end }
             // SMART counts 512 KB units and each driver point drops sub-kB bytes.
-            // Scale cumulative boundaries to preserve both the shape and the exact total.
+            // Require agreement to 1% too, so a single unit cannot inflate a small peak.
             let total = inside.reduce(UInt64(0)) { $0 + $1.bytes }
             let difference = max(total, slice.bytes) - min(total, slice.bytes)
             if !inside.isEmpty, slice.awake.map({ inside.reduce(0) { $0 + $1.awake } >= 0.8 * $0 }) == true,
-               difference == 0 || (total > 0 && slice.bytes > 0 && difference <= 512_000 + UInt64(inside.count) * 999) {
+               difference <= min(total, slice.bytes) / 100, difference <= 512_000 + UInt64(inside.count) * 999 {
                 var cumulative: UInt64 = 0, assigned: UInt64 = 0
                 for point in inside {
                     cumulative += point.bytes
@@ -471,7 +486,7 @@ extension Insights {
                     assigned = boundary
                 }
             } else {
-                result.append(.init(start: slice.activeStart, end: slice.end, awakeSeconds: slice.awake ?? 0, writtenBytes: slice.bytes,
+                result.append(.init(start: slice.activeStart, end: slice.end, awakeSeconds: slice.unmonitored ? 0 : (slice.awake ?? 0), writtenBytes: slice.bytes,
                                     swapBytes: slice.swap ?? 0, sources: [], slept: slice.slept))
             }
         }
@@ -479,14 +494,14 @@ extension Insights {
     }
 
     private static func bucketed(_ rows: [Investigation.Point], limit: Int) -> [Investigation.Point] {
-        guard rows.count > limit, let first = rows.first, let last = rows.last else { return rows }
-        let span = last.end.timeIntervalSince(first.start)
+        guard rows.count > limit, let first = rows.first, let last = rows.lazy.map(\.end).max() else { return rows }
+        let span = last.timeIntervalSince(first.start)
         let width = [60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 86400].first { span / $0 <= Double(limit) } ?? 86400
         let groups = Dictionary(grouping: rows) { Int($0.start.timeIntervalSince(first.start) / width) }
         return groups.sorted { $0.key < $1.key }.map { _, rows in
             var sources: [String: UInt64] = [:]
             for row in rows { for source in row.sources { sources[source.name, default: 0] += source.writtenBytes } }
-            return .init(start: rows.first!.start, end: rows.last!.end, awakeSeconds: rows.reduce(0) { $0 + $1.awakeSeconds },
+            return .init(start: rows.first!.start, end: rows.lazy.map(\.end).max()!, awakeSeconds: rows.reduce(0) { $0 + $1.awakeSeconds },
                          writtenBytes: rows.reduce(0) { $0 + $1.writtenBytes }, swapBytes: rows.reduce(0) { $0 + $1.swapBytes },
                          sources: sources.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.prefix(4).map { .init(name: $0.key, writtenBytes: $0.value) },
                          slept: rows.contains(where: \.slept), containsOverage: rows.contains(where: \.exceedsSSD))

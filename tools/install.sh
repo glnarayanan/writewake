@@ -56,10 +56,29 @@ main() {
         die "$dir must belong to you and not be writable by others."
     [[ ! -L $target ]] || die "$target is a symlink, perhaps from Homebrew. Use brew upgrade instead."
     [[ ! -e $target || ( -f $target && -O $target ) ]] || die "$target must be a regular file owned by you."
-    # Same-directory rename, so a running watcher keeps its old file and PATH never sees half a binary.
-    install -m 755 "$work/x/writewake" "$dir/.writewake.new"
-    mv -f "$dir/.writewake.new" "$target"
-    reported=$("$target" --version) && [[ $reported == "writewake $version" ]] || die "installed version check failed."
+    # Keep the prior inode until the replacement passes its probe at the installed path.
+    stage=$(mktemp -d "$dir/.writewake.XXXXXXXX")
+    trap 'rm -rf "$work" "$stage"' EXIT
+    install -m 755 "$work/x/writewake" "$stage/candidate"
+    (
+        cd "$stage"
+        if [[ -f ../writewake ]]; then ln ../writewake previous; fi
+        ln candidate new
+        mv -f new ../writewake
+    )
+    if ! reported=$("$target" --version) || [[ $reported != "writewake $version" ]]; then
+        if [[ $target -ef $stage/candidate ]]; then
+            if [[ -f $stage/previous ]]; then
+                if ! (cd "$stage" && mv -f previous ../writewake); then
+                    trap 'rm -rf "$work"' EXIT
+                    die "rollback failed. Recover the prior binary from $stage/previous."
+                fi
+            else
+                rm -f "$target"
+            fi
+        fi
+        die "installed version check failed."
+    fi
     echo "Installed writewake $version at $target"
 
     case ":$PATH:" in *":$dir:"*) ;; *) echo "Add $dir to PATH, for example: echo 'export PATH=\"$dir:\$PATH\"' >> ~/.zshrc" ;; esac

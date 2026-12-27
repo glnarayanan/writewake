@@ -50,13 +50,25 @@ BIN
 if bash "$script" > "$dir/log" 2>&1; then fail "claimed installation over a directory"; fi
 [[ ! -e $dir/bin/writewake/.writewake.new ]] || fail "moved executable into a directory"
 rmdir "$dir/bin/writewake"
-for phase in archive installed; do
-    if FAIL_CHECK=$phase bash "$script" > "$dir/log" 2>&1; then fail "accepted failed $phase version probe"; fi
+failures=0
+for phase in archive installed upgrade; do
+    if [[ $phase == upgrade ]]; then
+        fake "writewake 0.1.0"
+        cp "$dir/bin/writewake" "$dir/previous"
+    fi
+    if FAIL_CHECK=${phase/upgrade/installed} bash "$script" > "$dir/log" 2>&1; then fail "accepted failed $phase version probe"; fi
     grep -q 'version check failed' "$dir/log" || fail "wrong failure for $phase"
+    if [[ $phase == upgrade ]]; then
+        cmp -s "$dir/previous" "$dir/bin/writewake" || { echo 'FAIL: upgrade lost previous binary'; failures=1; }
+    elif [[ -e $dir/bin/writewake ]]; then
+        echo "FAIL: $phase left a broken binary"
+        failures=1
+    fi
 done
+[[ $failures == 0 ]] || exit 1
+bash "$script" > "$dir/log"
 if FAIL_CHECK=installed bash "$script" --uninstall > "$dir/log" 2>&1; then fail "removed after failed version probe"; fi
 [[ -f $dir/bin/writewake ]] || fail "removed after failed version probe"
-bash "$script" > "$dir/log"
 version=$("$dir/bin/writewake" --version)
 [[ $version == 'writewake 1.2.3' ]] || fail "install"
 echo "install.sh checks passed"

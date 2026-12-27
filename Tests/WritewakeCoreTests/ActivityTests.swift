@@ -83,6 +83,7 @@ func liveSourcesFollowARealWrite() throws {
     let sources = try #require(result.sources)
     let total = try #require(result.attributedWriteBytes)
     #expect(total >= 8_000_000)
+    #expect(!sources.isEmpty)
     #expect(sources.count <= SourceSampler.retained)
     #expect(sources.allSatisfy { !$0.name.isEmpty })
 }

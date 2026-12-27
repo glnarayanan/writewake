@@ -30,3 +30,27 @@ func groupedBarsRememberOtherDiskWrites(count: Int) throws {
     #expect(TimelineChart(result: result).names.contains("SSD total"))
     #expect(palette.color("SSD total") != palette.color(Palette.other))
 }
+
+@MainActor @Test(arguments: ["SSD total", "Everything else", "Memory swapping"])
+func chartReservedLabelsStayDistinct(name: String) throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let history = try History(directory: directory, compactIfNew: true)
+    let start = Date().addingTimeInterval(-60), end = start.addingTimeInterval(60)
+    let frames = [1_000_000, 3_000_000].enumerated().map { index, amount -> NativeFrame in
+        let from = start.addingTimeInterval(Double(index * 30)), to = from.addingTimeInterval(30)
+        let block = BlockInterval(device: "ssd", start: from, end: to, elapsedSeconds: 30, bytesRead: 0,
+                                  bytesWritten: 2_000_000, readOperations: 0, writeOperations: 1, sleepGap: false)
+        let app = ActivitySource(name: name, kind: .app, writtenBytes: UInt64(amount))
+        return NativeFrame(time: to, intervalStart: from, coverage: ProcessCoverage(), observedProcessWriteBytes: "0",
+                           processes: [], block: [block], elapsedSeconds: 30, swapOutPages: 1, awakeSeconds: 30,
+                           sources: [app], attributedWriteBytes: UInt64(amount))
+    }
+    try history.append([], nativeWindow: NativeWindow(frames, cadence: 30))
+    let result = try Insights(history, directory: directory, now: end).investigate(from: start, to: end)
+    let names = TimelineChart(result: result).names
+    #expect(names.count == 4 && Set(names).count == 4)
+    let palette = Palette(result)
+    let writer = try #require(names.first)
+    #expect(palette.color(writer) != palette.color(name))
+}

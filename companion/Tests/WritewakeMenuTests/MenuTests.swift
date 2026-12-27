@@ -180,24 +180,51 @@ private func page(events: [ActivityEvent], state: MonitorStatus.State = .running
     let history = try History(directory: folder, compactIfNew: true)
     let store = Store(directory: folder)
     let view = AppView(store: store, navigator: Navigator(), name: "Editor")
+    let host = NSHostingView(rootView: view)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 180),
+                          styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = host
+    defer { window.contentView = nil }
+    func findScroll(_ view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView { return scroll }
+        for child in view.subviews {
+            if let scroll = findScroll(child) { return scroll }
+        }
+        return nil
+    }
     let now = Date()
-    var updates: [UInt64?] = []
-    var previousKey: AppView.LoadKey?
+    var original: NSScrollView?
+    var height: CGFloat = 0
     for index in 1...2 {
-        let end = now.addingTimeInterval(Double(index - 3) * 30)
-        let frame = NativeFrame(time: end, intervalStart: end.addingTimeInterval(-30), coverage: ProcessCoverage(),
-                                observedProcessWriteBytes: "1000", processes: [], block: [], awakeSeconds: 30,
-                                sources: [ActivitySource(name: "Editor", kind: .app, writtenBytes: 1000)], attributedWriteBytes: 1000)
+        // Only the second write adds a busy-period section to the mounted page.
+        let bytes: UInt64 = index == 1 ? 1000 : 3_000_000_000
+        let end = now.addingTimeInterval(Double(index - 3) * 30), start = end.addingTimeInterval(-30)
+        let block = BlockInterval(device: "ssd", start: start, end: end, elapsedSeconds: 30, bytesRead: 0,
+                                  bytesWritten: bytes, readOperations: 0, writeOperations: 1, sleepGap: false)
+        let frame = NativeFrame(time: end, intervalStart: start, coverage: ProcessCoverage(),
+                                observedProcessWriteBytes: String(bytes), processes: [], block: [block], awakeSeconds: 30,
+                                sources: [ActivitySource(name: "Editor", kind: .app, writtenBytes: bytes)], attributedWriteBytes: bytes)
         try history.append([], nativeWindow: NativeWindow([frame]))
         let previous = store.refreshed
         store.refresh(force: true)
         try await settle(store, after: previous)
-        if view.loadKey != previousKey {
-            previousKey = view.loadKey
-            await view.load(into: Binding(get: { nil }, set: { updates.append((try? $0?.get())?.usage.writtenBytes) }))
+        let deadline = ContinuousClock.now + .seconds(4)
+        repeat {
+            try await Task.sleep(for: .milliseconds(20))
+            host.layoutSubtreeIfNeeded()
+        } while (findScroll(host)?.documentView?.frame.height ?? 0) <= height && ContinuousClock.now < deadline
+        let scroll = try #require(findScroll(host))
+        let size = try #require(scroll.documentView?.frame.height)
+        #expect(size > height)
+        if index == 1 {
+            original = scroll
+            height = size
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: 40))
+        } else {
+            #expect(scroll === original)
+            #expect(scroll.contentView.bounds.origin.y == 40)
         }
     }
-    #expect(updates == [1000, 2000])
 }
 
 @MainActor @Test func damagedHistoryDoesNotMeanNoWritesForAnApp() async throws {
@@ -217,8 +244,8 @@ func monitoringAlwaysRefreshesAfterAnInFlightRead(_ error: String?) async throws
     let store = Store(directory: folder)
     var reads = 0
     store.onChange = { _ in reads += 1 }
-    store.refresh()
-    let problem = await store.changeMonitoring { error }
+    // Schedule on the main actor at the end of the launchd delay, before the first read can finish.
+    let problem = await store.changeMonitoring(waitForLaunchd: { store.refresh() }) { error }
     #expect(problem == error)
     #expect(reads == 2)
 }
